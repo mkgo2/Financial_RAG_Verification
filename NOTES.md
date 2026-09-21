@@ -1,0 +1,403 @@
+# Ingestion Pipeline - Decisions, Logic Changes, Issues
+
+Running log for `ingestion_pipeline.py`. Newest step at the bottom.
+
+---
+
+## Step 1 - 10-K filings index (2026-09-01)
+
+**Goal:** one clean CSV = 10-K filing history, 10 companies, 10 years.
+**Output:** `filings_10k_10yr.csv` - 96 rows, 12 columns, 0 nulls, 0 duplicate
+`(ticker, fiscal_year)` pairs, 0 gaps in year coverage, all `doc_url`s return HTTP 200.
+
+---
+
+### Issues found and fixed
+
+**I-1 - The 10-K filter was never running.**
+*What:* `filings_10yr.csv` contained ~10,000 rows of every form type (Form 4, 144, 8-K...), not 10-Ks.
+*Why:* the `is_10k` / `is_recent` masks were inside a `'''...'''` block, and the loop appended the raw `df`. It ran, so it looked fine.
+*Fix:* filter uncommented and applied as its own step.
+*Result:* 24,098 raw filings -> 96 10-K rows.
+
+**I-2 - `pd.Timestamp.today()` silently dropped a fiscal year.**
+*What:* MU came back with 9 years, not 10.
+*Why:* `today()` carries the current **time of day**. Micron's FY2016 ended `2016-09-01 00:00:00`; the cutoff was `2016-09-01 19:44:13`. The comparison failed by hours. Worse, the row count would change depending on what time you ran the notebook - non-reproducible.
+*Fix:*
+```python
+CUTOFF = (pd.Timestamp.today() - pd.DateOffset(years=YEARS_BACK)).normalize()
+```
+*Result:* MU 9 -> 10 years.
+
+**I-3 - Broadcom's history lives under a different CIK.**
+*What:* AVGO returned 8 years, starting FY2018.
+*Why:* Broadcom redomiciled Singapore -> Delaware in 2018, creating a **new CIK**. EDGAR does not backfill old filings onto the new entity. FY2016 and FY2017 sit under Broadcom Pte. Ltd., CIK `0001649338`, which no longer appears in `company_tickers.json`.
+*Fix:* explicit predecessor map, fetched as an extra target in the same loop:
+```python
+PREDECESSOR_CIKS = {"AVGO": ["0001649338"]}
+```
+*Result:* AVGO 8 -> 10 years. Both predecessor `doc_url`s verified 200.
+
+**I-4 - `filings.recent` is a row cap, not a time window.**
+*What:* only 2 of META's 14 10-Ks were being picked up.
+*Why:* `recent` holds the last **~1000 filings of any form**. 919 of META's 1000 were Form 4 / 144 insider paperwork, so the window spanned only 2024-06 -> 2026-08. Older filings live in `filings.files` - pointers to separate JSON pages. Affected **8 of 10** companies (only AVGO and PLTR fit under the cap).
+*Fix:* `get_company_filings()` fetches `recent` plus each archive page and concats. Archives with `filingTo < CUTOFF` are skipped - safe, because a filing can never report a period ending after it was filed.
+*Result:* META 2 -> 10 in-window 10-Ks; raw pool 24,098 filings.
+
+**I-5 - pandas `FutureWarning` on concat.**
+*What:* `concatenation with empty or all-NA entries is deprecated`.
+*Why:* some archive pages come back with columns entirely null.
+*Fix:* `frames = [f for f in frames if not f.empty]` before `pd.concat`.
+
+---
+
+### Structural decisions
+
+**D-1 - Ticker is the business key, not company name.**
+Was `{title: cik}`. Company names are not stable: META's own filenames go `fb-12312021.htm` -> `meta-20221231.htm` mid-series. `get_cik_list()` now returns a DataFrame of `ticker / company / cik / cik_padded`.
+
+**D-2 - Cutoff applies to `report_date`, not `filing_date`.**
+"10 years of data" means 10 fiscal years covered. A FY2016 10-K is filed in early 2017; filtering on filing date shifts the whole window by one year.
+
+**D-3 - `fiscal_year` derived from `report_date`.**
+This is the **join key between the SQL and vector stores**. XBRL `companyfacts` is keyed by fiscal period, so deriving it here means the quantitative and qualitative paths can line up on the same filing later without a retrofit.
+
+**D-4 - `doc_url` precomputed into the index.**
+Path A needs it and the construction is non-obvious - Archives paths use the **unpadded** CIK and the accession number with dashes stripped:
+```python
+f"{ARCHIVES_BASE}/{int(cik)}/{accession_number.replace('-','')}/{primary_document}"
+```
+
+**D-5 - Strict `form == "10-K"`; `10-K/A` amendments excluded.**
+Keeps one row per company-year. See O-5.
+
+**D-6 - `cik` column holds the CIK that actually filed, plus a `predecessor_cik` flag.**
+AVGO's FY2016/17 rows carry CIK `1649338`, not `1730168`. Both the doc URL and the future companyfacts call must use the filing entity's CIK, so storing the current one would break them.
+
+**D-7 - Network failures degrade, not crash.**
+`get_edgar_data()` retries 3x with exponential backoff and returns `None` instead of raising, so one bad company cannot kill a 20-request loop.
+
+**D-8 - Dedupe on `accession_number`.**
+`recent` and the archives can overlap at the boundary. Accession number is the true primary key.
+
+---
+
+### Open items
+
+**O-1 - PLTR has 6 years, not 10.** Direct listing was Sept 2020; the FY2020 10-K is genuinely its first. Not fixable - the data does not exist. Affects any cross-company average before 2020.
+
+**O-2 - `fiscal_year` is not economically aligned across companies.** Fiscal year ends vary a lot: NVDA Jan, MU Aug/Sep, ORCL May, AVGO Oct/Nov, others Dec. NVDA's "FY2025" (Feb 2024 - Jan 2025) is mostly *calendar 2024*. Comparing FY2025 across these companies compares different economic periods. Needs an explicit decision before any cross-company aggregation - likely a `calendar_year_aligned` column derived from where the majority of the fiscal period falls.
+
+**O-3 - AVGO needs two `companyfacts` fetches** (both CIKs) when Path B is built.
+
+**O-4 - The CSV is a stopgap.** This is really the `filings` table both stores point at; it should land in SQL alongside the XBRL facts rather than staying a file.
+
+**O-5 - Restatements are invisible.** With `10-K/A` excluded, if a company amended a filing the index points at the original. Fine for now; worth revisiting if a ground-truth check ever disagrees with a known value.
+
+**O-6 - `cik_padded` needs an explicit dtype on read.** The CSV stores `0000002488`
+correctly, but `pd.read_csv` coerces it to `int64` and eats the leading zeros,
+which would silently build `CIK2488.json` (404) in Path B. Always:
+```python
+pd.read_csv(OUTPUT_CSV, dtype={"cik_padded": str, "accession_number": str})
+```
+Section 7 of the notebook does this and asserts it.
+
+---
+
+## Step 2 - Model strategy, router contract, caching (2026-09-02)
+
+Verification pass over `cost_analysis.docx` + `cost_model (1).xlsx`, plus three
+decisions: Gemini-first, structured router output, and whether to add a KV cache.
+
+---
+
+### Cost analysis - what checks out
+
+Every rate-card row I could verify against live published pricing is **correct**:
+Gemini 3.5 Flash-Lite `$0.30/$2.50`, Gemini 3.7 Flash `$0.75/$3.75`, Gemini 3.1 Pro
+`$2.00/$12.00`, GPT-5.6 Luna `$0.20/$1.20`, GPT-5.6 Terra `$2.00/$12.00`. The fork
+structure (isolate one variable per tab, Estimator recombines) is sound, and the
+headline conclusion - cost will not decide the model - holds.
+
+### Cost analysis - issues found
+
+**C-1 - Gemini 3.1 Pro has NO free tier.** Google's pricing page lists free-tier
+access for the Flash line (3.8/3.7/3.6/3.5 Flash, 3.5/3.1 Flash-Lite, 2.5 family)
+but **not** for 3.1 Pro Preview. The "free Gemini" plan is therefore a
+**Flash-class-only** plan. Any Pro-tier work is paid from the first call.
+
+**C-2 - Gemini 3.x prices double on 2027-01-01.** Listed prices run through
+2026-12-31 only. Gemini 3.7 Flash goes `$0.75/$3.75` -> `$1.50/$7.50`. The docx
+understates this as "one budget model's introductory price is scheduled to rise";
+it is the whole 3.x line at 2x. Every Gemini row in Fork E doubles if the project
+runs into 2027 on paid tier.
+
+**C-3 - The Estimator's saved default is the worst case in the sheet.** GPT-5.6
+Terra + GPT-4o router + chunk 1000 + top_k 10 = `$140.89`. Valid as a ceiling,
+misleading as a plan. The realistic figure for this project is `$0` (free tier)
+then low tens of dollars on paid Flash.
+
+**C-4 - Router output of 10 tokens is under-modelled.** See D-10: the router should
+return extracted parameters, not just a label, which is ~60-100 output tokens.
+Still negligible in dollars, but the assumption row should say so.
+
+**C-5 - Batch discount may not exist on free tier.** The model applies a 0.65
+blended multiplier assuming 70% of eval volume runs batched at 50% off. Unverified
+whether the Batch API is available to free-tier projects. Irrelevant while free
+(everything is $0); matters when the paid estimate is refreshed.
+
+---
+
+### D-9 - Gemini free tier (Flash-class) for the whole verification phase
+
+*Decision:* build and verify the pipeline on free Gemini Flash / Flash-Lite, then
+switch to paid models for the accuracy and verification work.
+
+*Why it is safe here:* free-tier usage is used by Google to improve their products.
+Our corpus is **SEC EDGAR - public filings**, so there is no confidentiality issue.
+This would be a blocker on private data; it is not one for this project.
+
+**The important consequence: on free tier the binding constraint stops being dollars
+and becomes requests per day.** The cost model measures the wrong thing for this
+phase. At ~3.5 calls per question:
+
+| Scenario | Effective questions | Calls | @250 RPD | @1000 RPD |
+|---|---|---|---|---|
+| Lean     | 1,950  | 6,825  | 27 days  | 7 days  |
+| Moderate | 4,875  | 17,062 | 68 days  | 17 days |
+| Heavy    | 10,400 | 36,400 | 146 days | 36 days |
+
+So free tier comfortably covers pipeline verification and Lean evaluation, and
+**cannot** carry a Moderate or Heavy eval programme on any sane schedule. That is
+the trigger to switch to paid - throughput, not budget.
+
+*Caveat:* Google no longer publishes fixed free-tier RPM/RPD tables. Limits are
+per-project and shown in the AI Studio rate-limit dashboard; quotas were cut 50-80%
+in Dec 2025. The 250 / 1000 RPD columns above are planning brackets, not quoted
+figures. **Read the actual limits off the AI Studio dashboard before scheduling
+eval runs.**
+
+---
+
+### D-10 - The router returns structured JSON, and does extraction as well as classification
+
+*Decision:* the router call uses Gemini's schema-enforced structured output, and it
+returns the **query parameters**, not just a route label.
+
+*Why:* the quantitative path needs concrete arguments to build a SQL query -
+which companies, which years, which metric. If the router only returns
+`"quantitative"`, a second call is needed to extract those. Folding extraction into
+the router makes it one call instead of two and gives the SQL layer a typed object
+instead of prose to parse.
+
+```python
+from pydantic import BaseModel, Field
+from typing import Literal
+
+class RouterOutput(BaseModel):
+    route: Literal["quantitative", "qualitative", "both"]
+    tickers: list[str]      = Field(description="ticker symbols, [] = all in scope")
+    start_year: int | None                    # calendar_year, per D-2/O-2 mapping
+    end_year: int | None
+    metric: str | None      = Field(description="e.g. revenue, operating_margin")
+    section: Literal["risk_factors", "mda", "any"] = "any"
+    reasoning: str          = Field(description="one sentence, for eval debugging")
+
+response_format={"type": "text", "mime_type": "application/json",
+                 "schema": RouterOutput.model_json_schema()}
+```
+
+Two notes: only a subset of JSON Schema is supported (basic types; deeply nested
+schemas get rejected), and schema enforcement guarantees *syntactic* validity only -
+`route` will always be one of the three literals, but whether it is the **right**
+one is exactly what the router-accuracy evaluation has to measure. `reasoning`
+exists to make those failures diagnosable.
+
+The year fields resolve to `calendar_year`, not `fiscal_year` - see O-2, still open.
+
+---
+
+### D-11 - Do NOT implement a KV / context cache
+
+*Investigated and rejected for now.* Gemini context caching has a **minimum of 4,096
+input tokens** (3.x Flash and 3.1 Pro; 2,048 on 2.5). Our per-call inputs from the
+Assumptions tab:
+
+| Call | Input tokens | Above 4,096 threshold? |
+|---|---|---|
+| Router     | 300   | no |
+| Synthesis  | 1,675 | no |
+| Quant      | 2,175 | no |
+| Qualitative| 3,175 | no |
+
+**Every call is below the threshold, so caching would never activate at baseline
+settings.** Worse, only a stable *prefix* is cacheable, and ours is the ~600-token
+system prompt - permanently under the minimum on its own. The retrieved chunks
+differ every request by construction. The docx reached this conclusion qualitatively;
+the 4,096 number makes it concrete.
+
+Raising retrieval to chunk 800 x top_k 5 (4,675 tokens) does cross the threshold, but
+the shared prefix is still only ~600 tokens, so the saving is ~600 tokens at 90% off -
+a fraction of a cent. Not worth the complexity.
+
+*The one case that would change this:* a **single-filing deep-dive mode**, where a
+user asks several questions about one company-year. There the whole ~40k-token
+narrative could go into an explicit cache and be answered against directly, skipping
+retrieval - cache-augmented generation rather than RAG. Cached input bills at 10% of
+standard, storage ~$1.00 per 1M tokens per hour (~$0.04/hour for one filing). Worth
+revisiting only if that mode is actually built.
+
+*Implementation coupling if it is ever revisited:* the Interactions API supports
+**implicit caching only**. Explicit cache objects require the generateContent API,
+so the SDK surface choice and the caching strategy are not independent.
+
+---
+
+## Step 3 - Fiscal calendar + pinned window (2026-09-07)
+
+Closes **O-2**. Output: `filings_10k_10yr.csv` - **96 rows, 13 columns**, every
+company covering calendar 2016-2025 (PLTR 2020-2025), no gaps, no duplicates.
+
+### D-12 - Hardcode the fiscal-year OFFSET, not the fiscal-year-end month
+
+*What:* `FISCAL_CALENDAR` maps each ticker to `{fy_end, offset}`, and
+`calendar_year = fiscal_year + offset`.
+
+*Why the offset and not the month:* the month is **not a stable fact**. AMD, AVGO, MU
+and NVDA are 52/53-week filers whose period end drifts - Broadcom lands anywhere in
+`10-29..11-04` and Micron in `08-28..09-03`, so both straddle a month boundary. Their
+FY-end *month* changes between years; their offset does not.
+
+| Offset | Tickers | Meaning |
+|---|---|---|
+| `0`  | AMD, AMZN, AVGO, GOOGL, META, MU, PLTR | FY label == calendar year it covers |
+| `-1` | NVDA, MSFT, ORCL | FY label is one year ahead of the period it covers |
+
+MSFT splits exactly 6/6 months across two calendar years; resolved by the standard
+convention that a fiscal year ending on or before Jun 30 belongs to the prior year.
+
+*Both columns are kept, deliberately:*
+- `fiscal_year` - the company's own label, the one printed in the filing. The vector
+  store and every quoted passage use this, or citations contradict their own source.
+- `calendar_year` - the comparison axis. SQL aggregates on this so "2024" means the
+  same economic period for all ten companies.
+
+The pair is also the **router's translation layer** (D-10): `start_year`/`end_year`
+arrive as calendar years and resolve to a different `fiscal_year` per company.
+Verified: `calendar_year == 2024` returns MSFT FY2025, NVDA FY2025, ORCL FY2025
+alongside the December filers' FY2024.
+
+*Not trusted blindly:* the hardcoded offset is asserted against an independently
+derived value - the midpoint of the 12-month period, `(report_date - 6 months).year` -
+on all 96 rows. A company changing its fiscal calendar in a future year now fails
+loudly instead of silently corrupting every aggregate.
+
+### I-6 - The rolling cutoff made the corpus non-reproducible
+
+*What:* re-running the unchanged pipeline six days later produced **95 rows, not 96**.
+*Why:* `CUTOFF = today() - 10 years` is a moving target. On 2026-09-07 the floor became
+2016-09-07, and Micron's FY2016 (ended 2016-09-01) aged out. Nothing errored.
+*Why it matters:* an evaluation set keyed to specific filings would silently drift out
+of alignment with its own ground truth between runs.
+*Fix (D-13):* the window is now **pinned** as `START_YEAR = 2016`, `END_YEAR = 2025`,
+filtered on `calendar_year`. `CUTOFF` survives only as an archive-pruning floor, set
+one year loose because an offset -1 company's calendar-2016 period ends in mid-2017.
+Widening the study is now a deliberate edit to two constants.
+
+### O-2 - CLOSED. New open item:
+
+**O-7 - `END_YEAR = 2025` is a manual bump.** FY2026 data exists for MSFT, NVDA and
+ORCL already and will land for the December filers in early 2027. Extending the study
+means editing the constant, not waiting for it to happen automatically - which is the
+intended trade for reproducibility.
+
+---
+
+## Step 4 - Path B: XBRL companyfacts -> financial facts (2026-09-07)
+
+New file `path_b_financials.py`. Output `financials_long.csv` - **860 rows**, long
+format, one row per company x period x metric, joined to the filings index.
+
+**Ground truth: 89/89 values (100%) located verbatim in their own 10-K**, checked
+across all ten companies by fetching each filing's HTML and searching for the
+extracted figure in millions / thousands / billions. This is proposal evaluation
+criterion #2 ("quantitative answers match known-correct values") passing on the
+extraction layer.
+
+### I-7 - `fy` and `fp` describe the FILING, not the period
+
+*What:* the obvious filter - `fy == 2025 and fp == "FY"` - is wrong.
+*Why:* a datapoint carrying `fy=2010, fp=FY` had `start=2007-01-29, end=2008-01-27`.
+It is FY2008 data appearing as a comparative inside the FY2010 10-K. NVDA's period
+ending 2025-01-26 appears with `fy=2025` AND `fy=2026`, same value, three accessions.
+*Fix:* identify the period by `end`; use `(end - start).days` between 350 and 380 to
+isolate annual figures from the 90 / 181 / 272-day cumulative rows. `form == "10-K"`
+selects the filing type; `fy`/`fp` are not used at all.
+
+### I-8 - Later filings are sometimes LESS precise, so keep the earliest
+
+*What:* the same period reported by different filings can disagree.
+*Why:* not restatement - **precision**. NVDA reported net income as `439,990,000` in
+2014 and `440,000,000` in 2016, having moved from thousands to millions. Assets went
+`7,201,368,000` -> `7,201,000,000`. The newer filing is the rounder one.
+*Fix:* `sort_values("filed").drop_duplicates(subset="end", keep="first")`. Earliest is
+also the filing whose narrative Path A indexes, so number and commentary come from one
+document - which is what makes the hybrid answer coherent.
+
+### I-9 - Revenue tags: components masquerading as totals, and two accounting bases
+
+Two distinct traps, both real in this corpus:
+
+**(a) Component tags.** For AMZN, `SalesRevenueGoodsNet + SalesRevenueServicesNet ==
+SalesRevenueNet` exactly, every year. A naive priority list containing a component tag
+would silently return a fraction of revenue. Only totals are in `CONCEPTS["revenue"]`.
+
+**(b) Genuine disagreement between total tags.** MSFT FY2016 revenue is `91,154M` under
+`RevenueFromContractWithCustomerExcludingAssessedTax` and `85,320M` under
+`SalesRevenueNet`. Both are correct: the first is ASC 606 restated, the second is the
+original ASC 605 figure. Same for AMD and ORCL - 5 rows across 3 companies.
+
+*Decision:* prefer the ASC 606 tag, so the series is internally consistent for trend
+analysis, and record `concept_used`, `tag_conflict` and `alt_values` on every row so
+the choice is auditable. **Consequence to watch:** for those 5 rows the SQL number will
+NOT match the figure printed in that year's 10-K, which is the document Path A quotes.
+A hybrid answer spanning the ASC 606 boundary can therefore show a number and a quote
+that disagree - exactly the class of error the proposal's verification agent is meant
+to catch. Flagged, not hidden.
+
+### D-14 - Join on (ticker, period_end == report_date)
+
+The XBRL period end equals the `report_date` the submissions API reports for that
+filing, so an inner join carries `fiscal_year`, `calendar_year` and
+`accession_number` onto every number. This is the concrete realisation of D-3: the
+quantitative row and the narrative chunk now share a filing identity. It also scopes
+output to the pinned window for free.
+
+### O-8 - SEC's own `frame` disagrees with our MSFT offset (needs a decision)
+
+Where SEC publishes a clean `CY####` frame, it agrees with our `calendar_year` on
+**90.6%** of rows. Every disagreement is MSFT, and it is the 6/6 tie from D-12:
+MSFT's fiscal year ending 2026-06-30 is `CY2026` to SEC, `calendar 2025` to us.
+NVDA (Jan end) and ORCL (May end) agree with SEC everywhere.
+
+So SEC's rule for a June-30 year end is "the calendar year it ends in", the opposite
+of the convention adopted in D-12. Economically the tie is arbitrary - the overlap
+with a December filer's year is 6 months either way - but agreeing with the
+authoritative source is externally checkable and a verification agent would flag the
+mismatch otherwise. **Recommend switching MSFT to `offset: 0`**, which moves MSFT's
+corpus from fiscal 2017-2026 to fiscal 2016-2025 and requires re-running both scripts.
+Not applied yet.
+
+### O-9 - Metric coverage gaps are real, and fixable by extending the tag lists
+
+| Company | Missing | Reason |
+|---|---|---|
+| AMZN | gross_profit, rnd_expense | Amazon presents neither line; R&D is inside "Technology and infrastructure" |
+| GOOGL, META | gross_profit | not presented as a line item |
+| AMD, AMZN, ORCL | liabilities | only `LiabilitiesAndStockholdersEquity` is tagged |
+| ORCL | cost_of_revenue | split into cloud / hardware / services components |
+| AVGO | net_income 6/10, stockholders_equity 4/10 | predecessor entity uses `ProfitLoss` and the "IncludingPortionAttributableToNoncontrollingInterest" variants |
+
+None of these are extraction bugs - the mechanism for fixing them is the priority list
+that already exists, plus two derived metrics (`gross_profit = revenue -
+cost_of_revenue`, `liabilities = LiabilitiesAndStockholdersEquity - equity`).
