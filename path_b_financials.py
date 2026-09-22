@@ -35,9 +35,16 @@ import requests
 
 """## 1. Config"""
 
-# Colab: from google.colab import drive; drive.mount("/content/drive")
-#        DATA_DIR = "/content/drive/MyDrive/capstone"
-DATA_DIR = "."
+# Every input and output lives in DATA_DIR. In Colab that is a Google Drive folder, so
+# files (and the SEC download cache) survive a runtime reset; locally, the project folder.
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR = "/content/drive/MyDrive/capstone"
+except ImportError:                       # not in Colab
+    DATA_DIR = "."
+os.makedirs(DATA_DIR, exist_ok=True)
+print(f"DATA_DIR = {DATA_DIR}")
 
 HEADERS       = {"User-Agent": "Student mokshgoelwork@gmail.com"}
 FACTS_BASE    = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"

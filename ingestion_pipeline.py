@@ -25,9 +25,16 @@ import requests
 
 """## 1. Config"""
 
-# Colab: from google.colab import drive; drive.mount("/content/drive")
-#        DATA_DIR = "/content/drive/MyDrive/capstone"
-DATA_DIR = "."
+# Every input and output lives in DATA_DIR. In Colab that is a Google Drive folder, so
+# files survive a runtime reset; run locally, it is the project folder.
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR = "/content/drive/MyDrive/capstone"
+except ImportError:                       # not in Colab
+    DATA_DIR = "."
+os.makedirs(DATA_DIR, exist_ok=True)
+print(f"DATA_DIR = {DATA_DIR}")
 
 # SEC blocks requests without a User-Agent identifying you + a contact email.
 # A 403 / "Request Rate Threshold Exceeded" page is usually THIS, not a real rate limit.

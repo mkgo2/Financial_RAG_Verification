@@ -26,9 +26,16 @@ import pandas as pd
 
 """## 1. Config"""
 
-# Colab: from google.colab import drive; drive.mount("/content/drive")
-#        DATA_DIR = "/content/drive/MyDrive/capstone"
-DATA_DIR = "."
+# Every input and output lives in DATA_DIR. In Colab that is a Google Drive folder, so
+# files survive a runtime reset; run locally, it is the project folder.
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR = "/content/drive/MyDrive/capstone"
+except ImportError:                       # not in Colab
+    DATA_DIR = "."
+os.makedirs(DATA_DIR, exist_ok=True)
+print(f"DATA_DIR = {DATA_DIR}")
 
 INDEX_CSV     = os.path.join(DATA_DIR, "filings_10k_10yr.csv")
 FACTS_CSV     = os.path.join(DATA_DIR, "financials_long.csv")
