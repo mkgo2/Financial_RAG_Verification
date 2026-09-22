@@ -1,5 +1,7 @@
 # downloaded SEC data (re-fetchable)
 cache/
+# build output - rebuilt from the CSVs by load_sql.py
+*.db
 __pycache__/
 .ipynb_checkpoints/
 ~$*

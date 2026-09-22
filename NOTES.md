@@ -550,3 +550,41 @@ some GOOGL/ORCL years (no line); long_term_debt for META pre-2021, PLTR, NVDA FY
 
 **O-13 - `long_term_debt` mixes definitions** (with / without finance leases) - visible in
 `concept_used`; treat cross-company debt comparisons with care.
+
+---
+
+## Step 6 - SQLite load (2026-09-21)
+
+New file `load_sql.py` -> `capstone.db`. Closes **O-4** (the CSV stopgap).
+
+### D-21 - A separate loader; the database is a build output
+
+*Why a third script, not part of Path B:* extraction (SEC -> CSV) and storage (CSV -> SQL)
+change for different reasons; the `filings` table comes from script 1, not Path B; and the
+DB can be rebuilt in seconds without touching SEC. The CSVs stay the diffable source of
+truth; `capstone.db` is dropped and rebuilt every run and git-ignored.
+*Why SQLite:* built into Python, one file, no server or account; window functions for
+growth. Postgres (Supabase / Neon) only if a multi-user app is deployed - SQL ports over.
+Viewer: DB Browser for SQLite.
+
+### D-22 - Schema: 4 tables, 3 views, parameterised templates
+
+| Object | One row = | Key |
+|---|---|---|
+| `companies` | company | `ticker`; peer group, current CIK, FY-end |
+| `filings` | 10-K | `accession_number`; UNIQUE (ticker, calendar_year) |
+| `metrics` | router vocabulary | `metric`; 18 stored (`fact`) + 6 computed (`view`) |
+| `financial_facts` | company x filing x metric | PK (ticker, metric, accession_number); UNIQUE (ticker, metric, calendar_year) |
+| `v_financials_wide` | company-year | one column per metric |
+| `v_ratios` | company-year | gross / operating / net margin, R&D intensity, FCF, FCF margin |
+| `v_growth` | company x metric x year | YoY abs + %, joined on `calendar_year - 1` (a gap gives no row); `same_concept = 0` flags a tag change |
+
+Views use the headline `value`. Division uses `NULLIF(..., 0)`: a missing input gives NULL,
+never a fake 0. Foreign keys enforced (`PRAGMA foreign_keys = ON`).
+Query templates (`metric_series`, `growth_series`, `ratio_series`) take the router's JSON
+fields as bound parameters; ratio names are whitelisted. The LLM picks WHAT to ask; SQL does
+the arithmetic.
+
+*Result:* 10 companies, 96 filings, 24 metrics, 1,680 facts. Row counts match the CSVs, no
+foreign-key violations, no duplicates, 10/10 hand-checked anchors intact, NVDA FY2025 gross
+margin 75.0% (= 97,858 / 130,497).
