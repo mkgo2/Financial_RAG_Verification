@@ -1,0 +1,11 @@
+ticker,fiscal_year,metric,printed_value,scale,where_found,checked_by
+NVDA,2025,revenue,130497,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,cost_of_revenue,32639,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,gross_profit,97858,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,operating_income,81453,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,net_income,72880,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,rnd_expense,12914,millions,FY2025 10-K income statement,verbatim search 2026-09-07
+NVDA,2025,assets,111601,millions,FY2025 10-K balance sheet,verbatim search 2026-09-07
+NVDA,2025,liabilities,32274,millions,FY2025 10-K balance sheet,verbatim search 2026-09-07
+NVDA,2025,stockholders_equity,79327,millions,FY2025 10-K balance sheet,verbatim search 2026-09-07
+NVDA,2025,cash_from_ops,64089,millions,FY2025 10-K cash flow statement,verbatim search 2026-09-07

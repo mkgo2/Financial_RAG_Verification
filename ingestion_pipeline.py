@@ -8,16 +8,26 @@ This index is the spine both downstream paths hang off:
   Path A (qualitative) -> doc_url -> 10-K HTML -> chunks -> vector DB
   Path B (quantitative) -> cik    -> companyfacts XBRL   -> SQL
 
-Colab: runs top-to-bottom, no local files required.
+Writes : filings_10k_10yr.csv   one 10-K per company-year (Path A's documents)
+
+Colab: runs top-to-bottom, no local files required. Set DATA_DIR to a Google Drive
+folder so the outputs survive a runtime reset.
 """
 
 """## 0. Imports"""
 
-import requests
-import pandas as pd
+import os
 import time
 
+import numpy as np
+import pandas as pd
+import requests
+
 """## 1. Config"""
+
+# Colab: from google.colab import drive; drive.mount("/content/drive")
+#        DATA_DIR = "/content/drive/MyDrive/capstone"
+DATA_DIR = "."
 
 # SEC blocks requests without a User-Agent identifying you + a contact email.
 # A 403 / "Request Rate Threshold Exceeded" page is usually THIS, not a real rate limit.
@@ -30,30 +40,12 @@ ARCHIVES_BASE    = "https://www.sec.gov/Archives/edgar/data"
 # PINNED window, in calendar years (see D-13). A rolling today()-based cutoff makes the
 # corpus non-reproducible: it silently changed 96 -> 95 rows in six days when Micron's
 # FY2016 aged out. Widening the study means editing these two numbers deliberately.
-START_YEAR    = 2016
-END_YEAR      = 2025
-TARGET_FORM   = "10-K"      # strict: excludes 10-K/A amendments (see NOTES.md D-5)
-REQUEST_PAUSE = 0.2         # SEC fair-access limit is ~10 req/sec
-OUTPUT_CSV    = "filings_10k_10yr.csv"
+START_YEAR     = 2016
+END_YEAR       = 2025
+TARGET_FORM    = "10-K"     # strict: excludes 10-K/A amendments (see NOTES.md D-5)
+REQUEST_PAUSE  = 0.2        # SEC fair-access limit is ~10 req/sec
 
-# Hardcoded fiscal calendars. `offset` maps a company's OWN fiscal-year label to the
-# calendar year that period mostly covers: calendar_year = fiscal_year + offset.
-# Note the fy_end descriptions are anchors, not fixed dates - AMD, AVGO, MU and NVDA
-# are 52/53-week filers whose period end drifts by up to a week (AVGO 10-29..11-04,
-# MU 08-28..09-03), so the END MONTH IS NOT A STABLE FACT for two of them. The offset
-# is stable; that is why it, and not the month, is what gets hardcoded. See NOTES.md D-12.
-FISCAL_CALENDAR = {
-    "NVDA":  {"fy_end": "last Sunday of January",    "offset": -1},
-    "MSFT":  {"fy_end": "June 30",                   "offset": -1},
-    "ORCL":  {"fy_end": "May 31",                    "offset": -1},
-    "MU":    {"fy_end": "Thursday nearest Aug 31",   "offset":  0},
-    "AVGO":  {"fy_end": "Sunday nearest Oct 31",     "offset":  0},
-    "AMD":   {"fy_end": "last Saturday of December", "offset":  0},
-    "AMZN":  {"fy_end": "December 31",               "offset":  0},
-    "GOOGL": {"fy_end": "December 31",               "offset":  0},
-    "META":  {"fy_end": "December 31",               "offset":  0},
-    "PLTR":  {"fy_end": "December 31",               "offset":  0},
-}
+OUTPUT_CSV     = os.path.join(DATA_DIR, "filings_10k_10yr.csv")
 
 MY_TICKERS = [
     # Semiconductors - physical chips: inventory, cost of goods, cyclical gross margins
@@ -80,14 +72,23 @@ PREDECESSOR_CIKS = {
     "AVGO": ["0001649338"],   # Broadcom Pte. Ltd - pre-2018 Singapore -> Delaware move
 }
 
-assert set(MY_TICKERS) == set(FISCAL_CALENDAR), (
-    f"FISCAL_CALENDAR out of sync with MY_TICKERS: {set(MY_TICKERS) ^ set(FISCAL_CALENDAR)}"
-)
+# OPTIONAL cross-check only - nothing is derived from this table any more (D-16).
+# calendar_year is computed from the period dates; where a ticker has an entry here,
+# the computed offset (calendar_year - fiscal_year) must match it or the run stops.
+# A new ticker needs no entry: it is simply reported as "derived, unchecked".
+EXPECTED_OFFSETS = {
+    "NVDA": -1,   # last Sunday of January
+    "MSFT": -1,   # June 30 (184 days fall in the start year - D-16)
+    "ORCL": -1,   # May 31
+    "MU":    0,   # Thursday nearest Aug 31
+    "AVGO":  0,   # Sunday nearest Oct 31
+    "AMD":   0,   # last Saturday of December
+    "AMZN":  0, "GOOGL": 0, "META": 0, "PLTR": 0,   # December 31
+}
 
 # Archive-pruning floor only - the real filter is on calendar_year further down.
 # Deliberately one year loose: a period mapping to calendar START_YEAR can end as late
-# as mid-(START_YEAR+1) for the offset -1 companies, and as early as Aug of START_YEAR
-# for Micron, so this must sit below the earliest report_date we could need.
+# as mid-(START_YEAR+1), so this must sit below the earliest report_date we could need.
 CUTOFF = pd.Timestamp(f"{START_YEAR - 1}-01-01")
 print(f"Target window: calendar {START_YEAR}-{END_YEAR} | archive floor {CUTOFF.date()}")
 
@@ -164,6 +165,36 @@ def build_doc_url(cik, accession_number, primary_document):
     acc = accession_number.replace("-", "")
     return f"{ARCHIVES_BASE}/{int(cik)}/{acc}/{primary_document}"
 
+
+def majority_calendar_year(start, end):
+    """The calendar year holding the majority of a period's days (both ends inclusive).
+
+    This replaces the hardcoded offset table (D-16). It needs nothing but the period
+    dates, so a new company - whatever its fiscal calendar - is binned correctly with
+    no configuration. An exact tie (a 364-day year split 182/182) goes to the START
+    year, the same side MSFT's 184/181 split lands on.
+    """
+    start, end = pd.to_datetime(start), pd.to_datetime(end)
+    jan1 = pd.to_datetime(end.dt.year.astype(str) + "-01-01")
+    days_in_end_year = (end - start.where(start > jan1, jan1)).dt.days + 1
+    total_days = (end - start).dt.days + 1
+    return pd.Series(np.where(2 * days_in_end_year > total_days,
+                              end.dt.year, end.dt.year - 1), index=end.index)
+
+
+def fiscal_year_label(report_date):
+    """The company's OWN fiscal-year label, as printed in the filing ("fiscal 2025").
+
+    Normally the year the period ends in (NVDA's year ending 26-Jan-2025 is "fiscal
+    2025"). The exception is the 52/53-week convention: a year ending in the first
+    week of January is named for the year that just finished. None of the current ten
+    hit this; it exists so a new company does not. Path B verifies this label against
+    the `fy` XBRL reports for the filing's own period.
+    """
+    d = pd.to_datetime(report_date)
+    first_week_jan = (d.dt.month == 1) & (d.dt.day <= 7)
+    return pd.Series(np.where(first_week_jan, d.dt.year - 1, d.dt.year), index=d.index)
+
 """## 3. Main loop - fetch every company's filing history"""
 
 companies = get_cik_list(MY_TICKERS)
@@ -205,63 +236,74 @@ for t in targets:
 raw = pd.concat(all_filings, ignore_index=True)
 print(f"\nRaw filings across all companies: {len(raw):,}")
 
-"""## 4. Filter to 10-Ks inside the window"""
+"""## 4. Filter to 10-Ks inside the window
 
-filings = raw[raw["form"] == TARGET_FORM].copy()
+Both the fiscal-year label and the calendar year are derived from the period dates -
+no per-company table (D-16). The index only has the period END (`reportDate`), so
+the period is taken as the 12 months ending there. Path B re-derives calendar_year
+from each filing's true XBRL start/end and checks the two agree.
+"""
 
-# reportDate = fiscal period END. filingDate = when it was submitted, 2-3 months later.
-filings["report_date"] = pd.to_datetime(filings["reportDate"])
-filings["filing_date"] = pd.to_datetime(filings["filingDate"])
+def enrich(df):
+    """Dates, fiscal/calendar year, doc URL, window filter, dedupe."""
+    df = df.copy()
+    # reportDate = fiscal period END. filingDate = when it was submitted, 1-3 months later.
+    df["report_date"] = pd.to_datetime(df["reportDate"], errors="coerce")
+    df["filing_date"] = pd.to_datetime(df["filingDate"])
 
-# fiscal_year = the company's OWN label, the one printed in the filing ("fiscal 2025").
-# The vector store and every quoted passage must use this, or citations contradict the
-# document they cite.
-filings["fiscal_year"] = filings["report_date"].dt.year
+    no_period = df["report_date"].isna()
+    if no_period.any():
+        print(f"  dropped {no_period.sum()} {df['form'].iloc[0]} rows with no reportDate:")
+        print(df.loc[no_period, ["ticker", "accessionNumber", "filingDate"]].to_string(index=False))
+        df = df[~no_period].copy()
 
-# calendar_year = the year that fiscal period mostly covers. SQL aggregates on this,
-# so "2024" means the same economic period across all ten companies.
-filings["calendar_year"] = filings["fiscal_year"] + filings["ticker"].map(
-    lambda t: FISCAL_CALENDAR[t]["offset"]
-)
+    # fiscal_year = the company's OWN label. The vector store and every quoted passage
+    # must use this, or citations contradict the document they cite.
+    df["fiscal_year"] = fiscal_year_label(df["report_date"])
 
-# Validate the hardcoded offsets instead of trusting them. The midpoint of a 12-month
-# period reproduces the offset independently: a fiscal year ending on report_date began
-# ~12 months earlier, so its midpoint is report_date - 6 months. If a company ever
-# changes its fiscal calendar, this fails loudly rather than silently corrupting every
-# aggregate downstream.
-derived = (filings["report_date"] - pd.DateOffset(months=6)).dt.year
-mismatch = filings[derived != filings["calendar_year"]]
-if len(mismatch):
-    print("FISCAL_CALENDAR offset disagrees with the midpoint rule:")
-    print(mismatch[["ticker", "fiscal_year", "report_date", "calendar_year"]].to_string(index=False))
-    raise AssertionError("hardcoded offset does not match the data - check FISCAL_CALENDAR")
-print(f"FISCAL_CALENDAR validated against midpoint rule on all {len(filings)} rows")
+    # calendar_year = the year holding most of the period's days. SQL aggregates on
+    # this, so "2024" means the same economic period across all companies.
+    est_start = df["report_date"] - pd.DateOffset(years=1) + pd.Timedelta(days=1)
+    df["calendar_year"] = majority_calendar_year(est_start, df["report_date"])
 
-# The real window filter: calendar years, so every company covers the same economic
-# span. For the offset -1 companies this pulls in fiscal years 2017-2026.
-filings = filings[filings["calendar_year"].between(START_YEAR, END_YEAR)]
+    # The real window filter: calendar years, so every company covers the same
+    # economic span. For NVDA / MSFT / ORCL this pulls in fiscal years 2017-2026.
+    df = df[df["calendar_year"].between(START_YEAR, END_YEAR)].copy()
 
-filings["doc_url"] = filings.apply(
-    lambda r: build_doc_url(r["cik"], r["accessionNumber"], r["primaryDocument"]), axis=1
-)
+    df["doc_url"] = df.apply(
+        lambda r: build_doc_url(r["cik"], r["accessionNumber"], r["primaryDocument"]), axis=1
+    )
 
-# recent and the archives can overlap at the boundary -> dedupe on the true PK
-before = len(filings)
-filings = filings.drop_duplicates(subset="accessionNumber")
-if before != len(filings):
-    print(f"Dropped {before - len(filings)} duplicate accession numbers")
+    # recent and the archives can overlap at the boundary -> dedupe on the true PK
+    before = len(df)
+    df = df.drop_duplicates(subset="accessionNumber")
+    if before != len(df):
+        print(f"  dropped {before - len(df)} duplicate accession numbers")
 
-filings = filings[[
-    "ticker", "company", "cik", "cik_padded", "predecessor_cik",
-    "form", "fiscal_year", "calendar_year", "report_date", "filing_date",
-    "accessionNumber", "primaryDocument", "doc_url",
-]].rename(columns={
-    "accessionNumber": "accession_number",
-    "primaryDocument": "primary_document",
-})
+    return df.rename(columns={"accessionNumber": "accession_number",
+                              "primaryDocument": "primary_document"})
 
+
+COLUMNS = ["ticker", "company", "cik", "cik_padded", "predecessor_cik",
+           "form", "fiscal_year", "calendar_year", "report_date", "filing_date",
+           "accession_number", "primary_document", "doc_url"]
+
+filings = enrich(raw[raw["form"] == TARGET_FORM])[COLUMNS]
 filings = filings.sort_values(["ticker", "calendar_year"]).reset_index(drop=True)
 print(f"10-Ks in window: {len(filings)}")
+
+# Cross-check the derived offset against the optional expectation table. If a company
+# changes its fiscal calendar this fails loudly instead of silently shifting aggregates.
+offset = filings["calendar_year"] - filings["fiscal_year"]
+checked = filings["ticker"].isin(EXPECTED_OFFSETS)
+bad = filings[checked & (offset != filings["ticker"].map(EXPECTED_OFFSETS))]
+if len(bad):
+    print("Derived calendar_year disagrees with EXPECTED_OFFSETS:")
+    print(bad[["ticker", "fiscal_year", "report_date", "calendar_year"]].to_string(index=False))
+    raise AssertionError("fiscal calendar changed, or the majority-of-days rule is wrong")
+unchecked = sorted(set(filings["ticker"]) - set(EXPECTED_OFFSETS))
+print(f"Derived calendar_year matches EXPECTED_OFFSETS on {checked.sum()} rows"
+      + (f" | derived, unchecked: {unchecked}" if unchecked else ""))
 
 """## 5. Sanity checks
 
@@ -273,8 +315,8 @@ print("Coverage and fiscal-year -> calendar-year mapping:")
 summary = filings.groupby("ticker").apply(
     lambda g: pd.Series({
         "n":         len(g),
-        "fy_end":    FISCAL_CALENDAR[g.name]["fy_end"],
-        "offset":    FISCAL_CALENDAR[g.name]["offset"],
+        "fy_ends":   ", ".join(sorted(g["report_date"].dt.strftime("%m-%d").unique())),
+        "offset":    sorted((g["calendar_year"] - g["fiscal_year"]).unique().tolist()),
         "fiscal":    f"{g['fiscal_year'].min()}-{g['fiscal_year'].max()}",
         "calendar":  f"{g['calendar_year'].min()}-{g['calendar_year'].max()}",
     }),

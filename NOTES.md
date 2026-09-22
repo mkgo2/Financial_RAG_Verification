@@ -1,6 +1,8 @@
-# Ingestion Pipeline - Decisions, Logic Changes, Issues
+# Capstone Pipeline - Decisions, Logic Changes, Issues
 
-Running log for `ingestion_pipeline.py`. Newest step at the bottom.
+Running log for `ingestion_pipeline.py` (filings index) and `path_b_financials.py`
+(XBRL financials), plus model/cost strategy. Newest step at the bottom.
+Numbering: I- issue, D- decision, C- cost, O- open item.
 
 ---
 
@@ -373,7 +375,11 @@ filing, so an inner join carries `fiscal_year`, `calendar_year` and
 quantitative row and the narrative chunk now share a filing identity. It also scopes
 output to the pinned window for free.
 
-### O-8 - SEC's own `frame` disagrees with our MSFT offset (needs a decision)
+### O-8 - SEC's own `frame` disagrees with our MSFT offset - CLOSED, recommendation WITHDRAWN (Step 5, D-16)
+
+*Correction:* the 6/6 "tie" below counted months. Counting days, a Jul 1-Jun 30 year has
+184 days in its start year and 181 in its end year, so MSFT's `-1` offset was right. The
+recommendation to switch to `offset: 0` is withdrawn; SEC's frame is a convention difference.
 
 Where SEC publishes a clean `CY####` frame, it agrees with our `calendar_year` on
 **90.6%** of rows. Every disagreement is MSFT, and it is the 6/6 tie from D-12:
@@ -401,3 +407,146 @@ Not applied yet.
 None of these are extraction bugs - the mechanism for fixing them is the priority list
 that already exists, plus two derived metrics (`gross_profit = revenue -
 cost_of_revenue`, `liabilities = LiabilitiesAndStockholdersEquity - equity`).
+
+*O-9 closed in Step 5* - every gap above is filled except AMZN rnd_expense (not reported).
+
+---
+
+## Step 5 - Path B finished: provenance, restatements, splits, dynamic periods (2026-09-21)
+
+Output: `financials_long.csv` - **1,680 rows, 18 metrics** (1,728 possible), 24 columns.
+`filings_10k_10yr.csv` unchanged (byte-identical, 96 rows). Local env: Python 3.12 + git
+installed; repo initialised with a baseline commit of the Step 1-4 state.
+
+Checks, all passing: calendar year from XBRL dates = index on 96/96 filings; fiscal-year
+label = XBRL `fy` on 96/96; balance-sheet and gross-profit identities hold on both value
+columns; ground truth L1 3,067/3,067, L2 621/621 (39 filings), L3 10/10 (see D-20).
+
+### I-10 - 29 rows were attributed to the wrong filing (the provenance bug)
+
+*What:* 29/860 values were first filed AFTER the period's own 10-K (a later filing's
+comparative), yet `accession_number` pointed at the original. E.g. AMD cost_of_revenue
+2016: `filed 2019-02-08` on the FY2016 accession.
+*Why:* dedupe ran per TAG. AMD's FY2016 10-K used `CostOfGoodsSold`; the tag list only had
+the newer `CostOfGoodsAndServicesSold`, which first appears in 2019 - so the "earliest"
+value of that tag was a 2019 comparative. The period join then labelled it with the 2016 filing.
+This also falsified I-8's claim that "earliest = the document Path A indexes".
+*Fix:* resolution is now driven by the index, per filing: a filing's as-reported value can
+only come from facts whose `accn` IS that filing, under the highest-priority tag it used.
+Old tag names added (`CostOfGoodsSold`, `...ContinuingOperations`).
+*Result:* 11 rows remain where the own filing genuinely lacks the metric (incl. ORCL
+FY2017-18 cost of revenue and the gross profit derived from it); they carry
+`value_as_reported = NaN` instead of a mislabelled number.
+
+### I-11 - Tag switches: 34 in the as-reported series, 5 of them real basis changes
+
+*What:* series change tags mid-decade (NVDA revenue RFCWC -> Revenues 2022, GOOGL
+flip-flops four times, etc.).
+*Fix:* per-filing resolution (I-10) makes a switch harmless to extraction; check [4]
+classifies each: if the prior year's figure is unchanged in later filings -> `relabel`
+(29), else `BASIS CHANGE` (5: AMD revenue and cost 2018, MSFT revenue 2017, ORCL revenue
+2018 - all ASC 606 - and GOOGL long-term debt 2024, which moved between tags that do and
+don't include finance leases).
+
+### I-12 - ORCL's `GrossProfit` tag is not gross profit
+
+*What:* FY2017-18 `GrossProfit` = 23,017M / 24,287M; revenue - cost of revenue = 30,340M /
+31,323M. Oracle presents no gross-profit line; the tag comes from a note.
+*Why it slipped through:* the identity check ran on as-reported values only, and ORCL's own
+FY2017-18 filings lack cost of revenue.
+*Fix:* identity checks now also run on headline values; `EXCLUDE_TAGS` drops the tag for
+ORCL, with the failed identity as the documented justification (the only allowed reason).
+
+### I-13 - Stock splits mixed share bases inside `value`
+
+*What:* a later 10-K restates EPS / share counts for a split, but only for the 2-3 years it
+presents. NVDA 2019 diluted shares jumped +296%, AMZN 2020 +1,923%.
+*Fix:* D-18. *Result:* 36 values converted; no split-sized jumps remain.
+
+### I-14 - Local SSL failure (environment, not code)
+
+`CERTIFICATE_VERIFY_FAILED` on every SEC request: Norton inspects HTTPS with its own root
+certificate, which Windows trusts but Python's bundle doesn't. Fixed with
+`pip install pip-system-certs` (Python uses the Windows store). Verification stays ON. Colab unaffected.
+
+### D-15 - 10-K/A considered and excluded (D-5 stands)
+
+Only **2** 10-K/As fall in the window (AMD FY2025, GOOGL FY2018), and most 10-K/As are
+Part III-only (no financials). Restated figures still enter via later 10-Ks' comparatives
+(D-17). Revisit only if a ground-truth check disagrees with a known value (O-5).
+
+### D-16 - Calendar year from period dates; the offset table is now only a check
+
+*Logic:* `calendar_year` = the calendar year holding the **majority of the period's days**
+(ties -> start year). Index: period = 12 months ending `reportDate`. Path B: the filing's
+real XBRL `start`/`end`; instants inherit their filing's period (so MSFT's June balance
+sheet and its income statement land in the same year).
+`fiscal_year` = year the period ends, except a year ending in the first week of January
+takes the prior year (52/53-week convention) - verified against XBRL `fy`.
+`FISCAL_CALENDAR` -> `EXPECTED_OFFSETS`: optional assertion; a new ticker needs no entry.
+*Result:* identical to the old offsets on all 96 filings. SEC frame agreement 90.1%;
+all 108 disagreements are MSFT (SEC assigns June year-ends to the end year).
+
+### D-17 - Two values per figure: `value` (latest) and `value_as_reported`
+
+- `value_as_reported` - the period's own 10-K. Use where the number must match quoted text
+  (the narrative-vs-numbers cross-check).
+- `value` - the **preferred tag first, then the most recent filing** reporting that period
+  (so a fallback like `ProfitLoss` never beats `NetIncomeLoss` for being newer); an older,
+  more precise report of the same figure wins over a rounded one (I-8). Use for trends.
+- `restated` flags a difference beyond rounding (84 rows). `same_figure()` treats
+  439,990,000 vs 440,000,000 as one figure (rounding capped at millions).
+- `AS_OF_DATE = 2026-09-21` pins "latest" (same lesson as I-6) - bump deliberately.
+- New columns: `period_start`, `unit`, `concept_as_reported`, `source_accn`,
+  `source_filed`, `derived`, `split_factor`, `note`.
+
+### D-18 - Stock splits detected from the data, never configured
+
+Two filings reporting the same period with diluted shares (or inverted EPS) in a clean
+integer ratio -> a split between them. Ratios >= 1000 are units errors (NVDA 2011), not
+splits. Found: AMZN 20:1, GOOGL 20:1 (2022), NVDA 4:1 (2021) and 10:1 (2024), AVGO 10:1
+(2024). Only `value` is adjusted; `value_as_reported` stays as printed.
+
+### D-19 - Metric set: 10 -> 18, and three ways to fill a metric
+
+Added: sga, eps_diluted, diluted_shares, capex, sbc, cash, inventory, long_term_debt.
+Margins, growth and free cash flow are SQL views, not stored rows.
+1. **Standard tags**, priority-ordered totals.
+2. **`derive` formulas** only where no tag covers the filing (`derived=True`):
+   gross_profit, sga (S&M + G&A), liabilities (L&SE - total equity - temporary equity).
+3. **`EXTENSION_TAGS`** - company-specific tags read from the filing's own XBRL instance
+   (companyfacts omits them): ORCL cost_of_revenue = cloud/license-support + hardware +
+   services expenses (the user's choice: sum the parts; every part must exist, never a
+   partial sum); NVDA capex FY2017-23 (`nvda:PurchasesOfPropertyAndEquipmentAndIntangibleAssets`).
+Onboarding a company: run, read check [8] (related tags it does report) and the identity
+checks, then extend lists - never guess.
+
+### D-20 - Ground truth, three levels (for extraction correctness)
+
+| Level | Scope | Test | Result |
+|---|---|---|---|
+| 1 | every row | value exists in SEC data under the stated tag, filing, period (both columns) | 3,067/3,067 |
+| 2 | 39 filings: each company's earliest, latest + 2 riskiest | same tag + period, no dimensions, in the filing's OWN XBRL instance; figure appears in the visible 10-K text | 621/621, 621/621 |
+| 3 | `ground_truth_manual.csv` | hand-copied from printed statements | 10/10 (NVDA FY2025 only) |
+
+Levels 1-2 read the company's own tagging, so only level 3 can catch a mis-tagged filing.
+Report written to `ground_truth_report.csv`.
+
+### Open items
+
+**O-10 - "Latest" only reaches 2-3 years forward.** A later 10-K restates only the years it
+presents. Companies adopting ASC 606 on a modified-retrospective basis never restated
+2016-17, so those years stay on ASC 605 in `value`. Check [4] flags the breaks it can see;
+growth across 2017->2018 should be caveated for AMD, MSFT, ORCL, AVGO.
+
+**O-11 - Level 3 needs ~15 more hand checks**, weighted to risky rows: ASC 606 years (AMD /
+MSFT / ORCL 2016-17), the 11 no-own-filing rows, AVGO predecessor years, ORCL summed cost,
+split-adjusted EPS.
+
+**O-12 - Remaining gaps are genuine absences**, not extraction failures: AMZN rnd_expense
+(not reported); GOOGL diluted_shares pre-2022 (per share class); inventory for META, PLTR,
+some GOOGL/ORCL years (no line); long_term_debt for META pre-2021, PLTR, NVDA FY2017-19
+(tagged only as `LongTermDebt`, which includes the current portion - left out deliberately).
+
+**O-13 - `long_term_debt` mixes definitions** (with / without finance leases) - visible in
+`concept_used`; treat cross-company debt comparisons with care.
