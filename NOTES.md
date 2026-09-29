@@ -588,3 +588,21 @@ the arithmetic.
 *Result:* 10 companies, 96 filings, 24 metrics, 1,680 facts. Row counts match the CSVs, no
 foreign-key violations, no duplicates, 10/10 hand-checked anchors intact, NVDA FY2025 gross
 margin 75.0% (= 97,858 / 130,497).
+
+### I-15 - KEY POINT: never build a database file directly on Google Drive
+
+*What:* the Colab run reported success, but `capstone.db` downloaded from Drive was **8 KB
+and completely empty** - no tables, no views, no rows. Nothing in the log looked wrong.
+*Why:* Drive in Colab is a network (FUSE) mount with no real file locking, which SQLite
+requires. Writes are buffered and never flush, so the file exists but its contents never
+reach Drive. Plain sequential writes (the CSVs) are unaffected - this only bites
+database files.
+*Fix:* build on the runtime's own disk, close the connection, then copy the finished file:
+```python
+DB_BUILD = "/content/capstone.db" if IN_COLAB else DB_PATH   # build local
+conn.close()                                                  # flush everything
+shutil.copy(DB_BUILD, DB_PATH)                                # then copy to Drive
+```
+The run now prints the built file's size, so an empty build is visible immediately.
+*Applies again to Path A:* **Chroma is also a local database file** - build it under
+`/content`, then copy the folder to Drive. Same for any SQLite/DuckDB/LMDB store added later.
