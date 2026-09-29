@@ -20,6 +20,7 @@ Google Drive folder so capstone.db survives a runtime reset.
 """## 0. Imports"""
 
 import os
+import shutil
 import sqlite3
 
 import pandas as pd
@@ -28,10 +29,11 @@ import pandas as pd
 
 # Every input and output lives in DATA_DIR. In Colab that is a Google Drive folder, so
 # files survive a runtime reset; run locally, it is the project folder.
+IN_COLAB = False
 try:
     from google.colab import drive
     drive.mount("/content/drive")
-    DATA_DIR = "/content/drive/MyDrive/capstone"
+    DATA_DIR, IN_COLAB = "/content/drive/MyDrive/capstone", True
 except ImportError:                       # not in Colab
     DATA_DIR = "."
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -41,6 +43,11 @@ INDEX_CSV     = os.path.join(DATA_DIR, "filings_10k_10yr.csv")
 FACTS_CSV     = os.path.join(DATA_DIR, "financials_long.csv")
 MANUAL_GT_CSV = os.path.join(DATA_DIR, "ground_truth_manual.csv")
 DB_PATH       = os.path.join(DATA_DIR, "capstone.db")
+
+# Drive is a network mount with no real file locking, and SQLite needs it. Building
+# straight onto Drive produces a file that exists but is EMPTY when downloaded - the
+# writes never flush. So build on Colab's local disk, then copy the finished file over.
+DB_BUILD = "/content/capstone.db" if IN_COLAB else DB_PATH
 
 # Peer groups - the study design, not something the data can tell us.
 GROUPS = {
@@ -253,9 +260,10 @@ for c in ["period_start", "period_end", "source_filed"]:    # ISO dates, no time
     facts_out[c] = pd.to_datetime(facts_out[c]).dt.strftime("%Y-%m-%d")
 
 # Rebuild from scratch every run - the DB is an output, not a store of record.
-if os.path.exists(DB_PATH):
-    os.remove(DB_PATH)
-conn = sqlite3.connect(DB_PATH)
+for p in {DB_BUILD, DB_PATH}:
+    if os.path.exists(p):
+        os.remove(p)
+conn = sqlite3.connect(DB_BUILD)
 conn.execute("PRAGMA foreign_keys = ON")
 conn.executescript(SCHEMA)
 
@@ -265,7 +273,7 @@ for name, df in [("companies", companies), ("metrics", metrics),
     df.to_sql(name, conn, if_exists="append", index=False)
 conn.executescript(VIEWS)
 conn.commit()
-print(f"Built {DB_PATH}")
+print(f"Built {DB_BUILD} ({os.path.getsize(DB_BUILD) / 1e6:.2f} MB)")
 
 """## 5. Validation"""
 
@@ -364,3 +372,14 @@ print(ex.assign(value=ex["value"].map("{:.1%}".format))
         [["ticker", "calendar_year", "fiscal_year", "value"]].to_string(index=False))
 
 conn.close()
+
+"""## 7. Copy the finished database to Drive (Colab only)
+
+Only now, with every write flushed and the connection closed, is the file safe to copy
+to Drive. Downloading it straight after a build that ran ON Drive gives an empty file.
+"""
+
+if IN_COLAB:
+    shutil.copy(DB_BUILD, DB_PATH)
+    print(f"Copied to {DB_PATH} ({os.path.getsize(DB_PATH) / 1e6:.2f} MB) - "
+          f"download it from Drive, or from the Colab file browser at {DB_BUILD}")
