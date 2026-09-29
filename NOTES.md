@@ -674,3 +674,50 @@ Nothing checks that the middle of a section is intact (e.g. a table dropped mid-
 Spot-read a few before embedding. No filing in this corpus incorporates MD&A by reference
 to an exhibit, which would produce a valid but near-empty section - the MIN_CHARS flag
 would catch it.
+
+---
+
+## Step 8 - Path A: chunks (2026-09-29)
+
+New file `path_a_chunks.py`. Output `chunks.csv` (20 MB, git-ignored) +
+`chunks_summary.csv` - **6,986 chunks** from 192 sections, ~2.6M words
+(~3.4M tokens to embed). Median 388 words; 36 / 64 / 168 chunks per filing (min/median/max).
+
+### D-25 - Chunk sizes are set in WORDS, not tokens
+
+Gemini's tokenizer is not available offline and every model counts differently. English
+prose runs ~1.3 tokens/word, so `TARGET_WORDS = 380` is the ~500-token chunk the cost
+model assumes and keeps top_k=5 inside the answer budget. `MAX_WORDS = 450` is a ceiling
+checked before a line is added; 46 chunks (0.7%) still exceed it because one sentence-split
+piece can land above it on its own - largest 535 words, which is harmless.
+`OVERLAP_WORDS = 60` carries the tail of each chunk into the next, trimmed forward to the
+next sentence start so a chunk never opens mid-sentence.
+
+### D-26 - Every chunk is prefixed with its identity, and the prefix is embedded
+
+```
+NVDA fiscal 2025 10-K | Risk Factors (Item 1A) | <subheading>
+
+<body>
+```
+Without it, boilerplate risk language retrieves identically for all ten companies. The
+prefix is what lets "NVIDIA 2023 supply-chain risk" match the right company-year.
+Metadata columns are the SAME keys SQL uses - ticker, fiscal_year, calendar_year,
+accession_number - plus `chunk_id` (`<accession><section><index>`), the citation key the
+verifier will quote (D-20, and the professor's evidence/verifier idea).
+
+### I-19 - Chunking on blank lines lost every subheading
+
+*What:* first run - 0% of chunks had a subheading, mean size 595 words, max 1,396.
+*Why:* (a) a heading and its first paragraph are often separated by a SINGLE newline, so
+blank-line blocks buried the heading inside the body; (b) size was only checked AFTER
+adding a piece, so a chunk could overshoot by a whole paragraph plus the overlap.
+*Fix:* lines are the unit, not blocks; the size check runs BEFORE a piece is added.
+*Result:* 100% of chunks carry a subheading, median 388 words.
+
+### D-27 - Page furniture removed in two passes
+
+Fixed patterns (bare page numbers, "Table of Contents", "PART II", "Item 7."), then any
+short line repeated 4+ times in the section - the generic pass that removes a
+company-specific running header without naming the company. 0 chunks still contain
+"Table of Contents" (the styling-split form from I-18 included).
