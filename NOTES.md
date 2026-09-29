@@ -606,3 +606,71 @@ shutil.copy(DB_BUILD, DB_PATH)                                # then copy to Dri
 The run now prints the built file's size, so an empty build is visible immediately.
 *Applies again to Path A:* **Chroma is also a local database file** - build it under
 `/content`, then copy the folder to Drive. Same for any SQLite/DuckDB/LMDB store added later.
+
+---
+
+## Step 7 - Path A: 10-K sections extracted (2026-09-29)
+
+New file `path_a_sections.py`. Output: `sections/<accession>_<section>.txt` (16 MB) +
+`sections_index.csv` - **192 rows = 96 filings x 2 sections**, no failures.
+Raw HTML cached under `cache/filings/` (320 MB, git-ignored, re-fetchable).
+
+Median section size per company (chars) - PLTR's risk factors really are ~290k, AMZN's
+really are short; the spread is the companies, not the parser:
+
+| | AMD | AMZN | AVGO | GOOGL | META | MSFT | MU | NVDA | ORCL | PLTR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MD&A | 37k | 50k | 69k | 60k | 67k | 56k | 43k | 41k | 89k | 58k |
+| Risk factors | 111k | 51k | 107k | 74k | 166k | 69k | 80k | 70k | 76k | 289k |
+
+### D-23 - A section is "heading to next heading", and a heading OWNS its line
+
+*Logic:* find every candidate heading, take the span to the next end-heading after it, and
+accept the FIRST span that reaches `MIN_CHARS` (5,000). A heading qualifies only if
+nothing precedes it on its line and at most ~120 characters follow it - that one rule is
+what separates real headings from prose.
+*Why not longest-span:* tried first, and it was wrong on 3 of the 5 test filings (I-16).
+*Why not a library:* the three failures below were each ~20 minutes to diagnose with the
+five-filing sample, so `edgartools` was never needed. Reconsider if a new company fails.
+*Boundaries:* Item 1A -> Item 1B / **Item 1C Cybersecurity** (mandatory from Dec 2023) /
+Item 2; Item 7 -> Item 7A / Item 8.
+
+### I-16 - Cross-references matched as headings
+
+*What:* AMD, NVDA and ORCL extracts began mid-sentence, inside the forward-looking
+statements paragraph ("...described in Part I, Item 1A Risk Factors in this Annual
+Report..."), and then ran to the signature page because no end heading followed.
+*Fix:* the own-the-line rule above. A cross-reference always sits inside a sentence.
+
+### I-17 - MSFT and ORCL do not print the item label with the heading
+
+*What:* 12 filings extracted 26 characters - the table-of-contents row.
+*Why:* their heading is a bare "Risk Factors" line; "Item 1A" sits in its own table cell.
+*Fix:* each section carries a LIST of start patterns - with the item label and without it.
+
+### I-18 - Headings are split mid-word by styling
+
+*What:* MSFT still failed after I-17. Its heading strips to `ITEM 1A. RIS K FACTORS` -
+part of the word is wrapped in its own styled element. Same artifact as `ITEM 1. B USINESS`
+and the `T able of Contents` seen in every filing.
+*Fix:* `phrase()` builds patterns letter-by-letter allowing one optional SPACE between
+letters (never a newline, which would let two headings run together):
+```python
+def phrase(words):
+    return r"\s+".join(r"[ ]?".join(word) for word in words.split())
+```
+
+### D-24 - Validation checks the BOUNDARIES, not the length
+
+Length alone hid every bug above (a wrong section is still huge). Each section is checked:
+starts with its own heading; contains no later heading of its own end markers (using the
+same own-the-line rule, so cross-references don't false-positive); contains no signature
+block or auditor's report. **192/192 pass.** Filings are also decoded as UTF-8 with a
+CP1252 fallback - pre-2019 filings are CP1252 and declare no charset.
+
+### O-14 - Only boundaries are verified, not completeness
+
+Nothing checks that the middle of a section is intact (e.g. a table dropped mid-way).
+Spot-read a few before embedding. No filing in this corpus incorporates MD&A by reference
+to an exhibit, which would produce a valid but near-empty section - the MIN_CHARS flag
+would catch it.
