@@ -33,15 +33,22 @@ IN_COLAB = False
 try:
     from google.colab import drive
     drive.mount("/content/drive")
-    DATA_DIR, IN_COLAB = "/content/drive/MyDrive/capstone", True
-except ImportError:                       # not in Colab
-    DATA_DIR = "."
-os.makedirs(DATA_DIR, exist_ok=True)
-print(f"DATA_DIR = {DATA_DIR}")
+    ROOT, IN_COLAB = "/content/drive/MyDrive/capstone", True
+except ImportError:                       # not in Colab: repo root is this script's parent
+    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if "__file__" in globals() else os.getcwd())
+# Folder layout (see README.md): data/ holds pipeline inputs and outputs, ground_truth/ the
+# hand-checked values and verification report, reports/ run logs and evaluation output.
+DATA_DIR    = os.path.join(ROOT, "data")
+GT_DIR      = os.path.join(ROOT, "ground_truth")
+REPORTS_DIR = os.path.join(ROOT, "reports")
+for d in (DATA_DIR, GT_DIR, REPORTS_DIR):
+    os.makedirs(d, exist_ok=True)
+print(f"ROOT = {ROOT}")
 
 INDEX_CSV     = os.path.join(DATA_DIR, "filings_10k_10yr.csv")
 FACTS_CSV     = os.path.join(DATA_DIR, "financials_long.csv")
-MANUAL_GT_CSV = os.path.join(DATA_DIR, "ground_truth_manual.csv")
+MANUAL_GT_CSV = os.path.join(GT_DIR, "ground_truth_manual.csv")
 DB_PATH       = os.path.join(DATA_DIR, "capstone.db")
 
 # Drive is a network mount with no real file locking, and SQLite needs it. Building

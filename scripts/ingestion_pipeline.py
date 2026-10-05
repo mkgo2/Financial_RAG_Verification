@@ -27,14 +27,22 @@ import requests
 
 # Every input and output lives in DATA_DIR. In Colab that is a Google Drive folder, so
 # files survive a runtime reset; run locally, it is the project folder.
+IN_COLAB = False
 try:
     from google.colab import drive
     drive.mount("/content/drive")
-    DATA_DIR = "/content/drive/MyDrive/capstone"
-except ImportError:                       # not in Colab
-    DATA_DIR = "."
-os.makedirs(DATA_DIR, exist_ok=True)
-print(f"DATA_DIR = {DATA_DIR}")
+    ROOT, IN_COLAB = "/content/drive/MyDrive/capstone", True
+except ImportError:                       # not in Colab: repo root is this script's parent
+    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if "__file__" in globals() else os.getcwd())
+# Folder layout (see README.md): data/ holds pipeline inputs and outputs, ground_truth/ the
+# hand-checked values and verification report, reports/ run logs and evaluation output.
+DATA_DIR    = os.path.join(ROOT, "data")
+GT_DIR      = os.path.join(ROOT, "ground_truth")
+REPORTS_DIR = os.path.join(ROOT, "reports")
+for d in (DATA_DIR, GT_DIR, REPORTS_DIR):
+    os.makedirs(d, exist_ok=True)
+print(f"ROOT = {ROOT}")
 
 # SEC blocks requests without a User-Agent identifying you + a contact email.
 # A 403 / "Request Rate Threshold Exceeded" page is usually THIS, not a real rate limit.
