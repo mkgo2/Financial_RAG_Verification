@@ -1,0 +1,217 @@
+# -*- coding: utf-8 -*-
+"""Path_A_Embed.ipynb
+
+SEC EDGAR ingestion pipeline - Capstone
+Step 9 / Path A: chunks -> embeddings -> Chroma vector store (the qualitative retriever).
+
+Reads  : chunks.csv        (path_a_chunks.py)
+Writes : chroma/           persistent Chroma collection "filings_10k"
+         embed_log.csv     one row per batch: tokens, timing, failures
+
+Needs a Gemini API key. It is read from the environment, never typed into this file:
+  local : setx GEMINI_API_KEY "..."   (new shell afterwards), or $env:GEMINI_API_KEY="..."
+  Colab : the key icon in the left sidebar -> add GEMINI_API_KEY -> enable for this notebook
+
+Resumable by design: the collection IS the checkpoint. Chunks already stored are skipped,
+so hitting a free-tier daily limit means "run it again tomorrow", not "start over".
+
+Install: pip install chromadb google-genai
+"""
+
+"""## 0. Imports"""
+
+import os
+import shutil
+import time
+
+import pandas as pd
+
+"""## 1. Config"""
+
+IN_COLAB = False
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR, IN_COLAB = "/content/drive/MyDrive/capstone", True
+except ImportError:                       # not in Colab
+    DATA_DIR = "."
+os.makedirs(DATA_DIR, exist_ok=True)
+print(f"DATA_DIR = {DATA_DIR}")
+
+CHUNKS_CSV = os.path.join(DATA_DIR, "chunks.csv")
+LOG_CSV    = os.path.join(DATA_DIR, "embed_log.csv")
+CHROMA_DIR = os.path.join(DATA_DIR, "chroma")
+# I-15: a database on a Drive mount silently ends up empty - build on local disk, copy after.
+CHROMA_BUILD = "/content/chroma" if IN_COLAB else CHROMA_DIR
+
+COLLECTION = "filings_10k"
+
+# Check the model name and your limits in AI Studio before a long run - the embedding
+# models and their free-tier quotas change (NOTES D-9, C-2).
+EMBED_MODEL = "gemini-embedding-001"
+DIMENSIONS  = 1536       # 3072 is the default; 1536 halves the store at ~no quality cost
+TASK_DOC    = "RETRIEVAL_DOCUMENT"   # documents and queries are embedded DIFFERENTLY
+TASK_QUERY  = "RETRIEVAL_QUERY"      # - using the wrong one quietly degrades every search
+
+BATCH_SIZE  = 50         # contents per request
+PAUSE       = 1.0        # seconds between requests - free tier is rate-limited per minute
+MAX_RETRIES = 5          # on 429 / transient errors, with exponential backoff
+
+# Quick retrieval check at the end. Each costs one query embedding, nothing else.
+SMOKE_TESTS = [
+    ("What supply chain risks does NVIDIA describe?", {"ticker": "NVDA"}),
+    ("Why did gross margin decline?", {"section": "mda"}),
+    ("competition from cloud providers building their own chips", None),
+    ("regulation of artificial intelligence", {"calendar_year": 2025}),
+]
+
+"""## 2. Key, client, and the chunks"""
+
+API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+if not API_KEY and IN_COLAB:
+    try:
+        from google.colab import userdata
+        API_KEY = userdata.get("GEMINI_API_KEY")
+    except Exception as e:                # not set, or access not granted to this notebook
+        print(f"Colab secret not available: {e}")
+
+chunks = pd.read_csv(CHUNKS_CSV, dtype={"accession_number": str})
+chunks["subheading"] = chunks["subheading"].fillna("")
+words = chunks["words"].sum()
+print(f"{len(chunks):,} chunks | ~{words * 1.3 / 1e6:.1f}M tokens | "
+      f"{-(-len(chunks) // BATCH_SIZE)} batches of {BATCH_SIZE}")
+
+if not API_KEY:
+    raise SystemExit(
+        "\nNo API key found. Set GEMINI_API_KEY and re-run:\n"
+        '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
+        '  permanent :  setx GEMINI_API_KEY "your-key"   (then open a new shell)\n'
+        "  Colab     :  key icon in the sidebar -> GEMINI_API_KEY -> notebook access on\n"
+        "Nothing has been written; the script is resumable, so just run it again.")
+
+from google import genai
+from google.genai import types
+import chromadb
+
+client = genai.Client(api_key=API_KEY)
+
+"""## 3. Embedding helper
+
+One request per batch, retried with exponential backoff. 429 (quota) is treated as
+retryable: on the free tier it usually means "too fast this minute", and if it is the
+daily cap the run stops cleanly with everything so far already stored.
+"""
+
+def embed(texts, task_type):
+    """-> list of vectors, one per text. Raises only after MAX_RETRIES failures."""
+    for attempt in range(MAX_RETRIES):
+        try:
+            r = client.models.embed_content(
+                model=EMBED_MODEL, contents=texts,
+                config=types.EmbedContentConfig(task_type=task_type,
+                                                output_dimensionality=DIMENSIONS),
+            )
+            # Below the model's native 3072 dimensions the vectors are NOT normalised,
+            # and cosine distance assumes unit length.
+            out = []
+            for e in r.embeddings:
+                v = list(e.values)
+                if DIMENSIONS < 3072:
+                    n = sum(x * x for x in v) ** 0.5
+                    v = [x / n for x in v] if n else v
+                out.append(v)
+            return out
+        except Exception as e:
+            wait = 2 ** attempt * PAUSE
+            print(f"    [retry {attempt + 1}/{MAX_RETRIES}] {type(e).__name__}: "
+                  f"{str(e)[:160]} - waiting {wait:.0f}s")
+            time.sleep(wait)
+    raise RuntimeError("embedding failed after retries - re-run to resume")
+
+"""## 4. Build the collection
+
+Chroma stores the vector, the text and the metadata together, and the metadata keys are
+the SAME ones SQL uses, so a question scoped to "NVDA, 2024, MD&A" filters before the
+vector search instead of hoping the embedding noticed.
+"""
+
+os.makedirs(CHROMA_BUILD, exist_ok=True)
+chroma = chromadb.PersistentClient(path=CHROMA_BUILD)
+collection = chroma.get_or_create_collection(
+    name=COLLECTION,
+    metadata={"hnsw:space": "cosine", "model": EMBED_MODEL, "dimensions": DIMENSIONS},
+)
+
+done = set(collection.get(include=[])["ids"])
+todo = chunks[~chunks["chunk_id"].isin(done)]
+print(f"Already embedded: {len(done):,} | to do now: {len(todo):,}")
+
+META_COLS = ["ticker", "company", "fiscal_year", "calendar_year", "section",
+             "subheading", "chunk_index", "accession_number", "report_date",
+             "doc_url", "words"]
+
+log, started = [], time.time()
+for start in range(0, len(todo), BATCH_SIZE):
+    batch = todo.iloc[start:start + BATCH_SIZE]
+    t0 = time.time()
+    vectors = embed(batch["text"].tolist(), TASK_DOC)
+    collection.add(
+        ids=batch["chunk_id"].tolist(),
+        embeddings=vectors,
+        documents=batch["text"].tolist(),
+        metadatas=[{k: (int(v) if isinstance(v, (bool, int)) else v)
+                    for k, v in row.items()}
+                   for row in batch[META_COLS].to_dict("records")],
+    )
+    log.append(dict(batch=start // BATCH_SIZE, chunks=len(batch),
+                    words=int(batch["words"].sum()), seconds=round(time.time() - t0, 2)))
+    n_done = len(done) + start + len(batch)
+    print(f"  {n_done:>5,}/{len(chunks):,} chunks "
+          f"({n_done / len(chunks):4.0%}) | {time.time() - started:6.0f}s elapsed")
+    time.sleep(PAUSE)
+
+if log:
+    pd.DataFrame(log).to_csv(LOG_CSV, index=False)
+print(f"\nCollection holds {collection.count():,} of {len(chunks):,} chunks")
+
+"""## 5. Retrieval check
+
+Metadata filters are applied BY Chroma, so "NVDA 2024 MD&A" is a hard filter, not a hope.
+Read the hits: the right company and year with sensible text is the bar before building
+the answer path on top of this.
+"""
+
+def search(question, where=None, k=5):
+    q = embed([question], TASK_QUERY)[0]
+    res = collection.query(query_embeddings=[q], n_results=k, where=where,
+                           include=["metadatas", "documents", "distances"])
+    return pd.DataFrame({
+        "chunk_id": res["ids"][0],
+        "ticker": [m["ticker"] for m in res["metadatas"][0]],
+        "fy": [m["fiscal_year"] for m in res["metadatas"][0]],
+        "section": [m["section"] for m in res["metadatas"][0]],
+        "distance": [round(d, 3) for d in res["distances"][0]],
+        "text": [" ".join(d.split())[:160] for d in res["documents"][0]],
+    })
+
+
+if collection.count() == len(chunks):
+    for question, where in SMOKE_TESTS:
+        print(f"\nQ: {question}   filter={where}")
+        print(search(question, where).to_string(index=False))
+else:
+    print("Collection incomplete - re-run to resume before testing retrieval.")
+
+"""## 6. Copy to Drive (Colab only)
+
+Chroma is a database on disk: the same trap as capstone.db (NOTES I-15). Build locally,
+copy the finished folder afterwards.
+"""
+
+if IN_COLAB and collection.count() == len(chunks):
+    if os.path.exists(CHROMA_DIR):
+        shutil.rmtree(CHROMA_DIR)
+    shutil.copytree(CHROMA_BUILD, CHROMA_DIR)
+    size = sum(os.path.getsize(os.path.join(dp, f))
+               for dp, _, fs in os.walk(CHROMA_DIR) for f in fs)
+    print(f"Copied to {CHROMA_DIR} ({size / 1e6:.0f} MB)")

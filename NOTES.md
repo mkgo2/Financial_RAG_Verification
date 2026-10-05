@@ -721,3 +721,36 @@ Fixed patterns (bare page numbers, "Table of Contents", "PART II", "Item 7."), t
 short line repeated 4+ times in the section - the generic pass that removes a
 company-specific running header without naming the company. 0 chunks still contain
 "Table of Contents" (the styling-split form from I-18 included).
+
+---
+
+## Step 9 - Path A: embeddings + Chroma (2026-10-05, code ready, run pending a key)
+
+New file `path_a_embed.py`: `chunks.csv` -> Gemini embeddings -> persistent Chroma
+collection `filings_10k`. 6,986 chunks, ~3.4M tokens, 140 batches of 50.
+
+### D-28 - The collection is its own checkpoint
+
+Chunks already in Chroma are skipped on start, so a free-tier daily cap means "run it
+again tomorrow", never "start over". No separate checkpoint file to keep in sync.
+Retries use exponential backoff and treat 429 as retryable (usually "too fast this
+minute"); if it is the daily cap the run stops with everything so far already stored.
+
+### D-29 - Documents and queries use DIFFERENT task types
+
+`RETRIEVAL_DOCUMENT` when storing, `RETRIEVAL_QUERY` when searching. Using one for both
+quietly degrades every search, with nothing in the output to show it. `DIMENSIONS = 1536`
+(the model's native 3072 halves to this at ~no quality cost); below 3072 Gemini does NOT
+return unit vectors, so the script normalises them - cosine distance assumes unit length.
+
+### D-30 - Metadata filters, not hope
+
+Chunk metadata uses the same keys as SQL (ticker, fiscal_year, calendar_year, section,
+accession_number), so "NVDA 2024 MD&A" is a hard pre-filter in Chroma rather than
+something the embedding is trusted to have noticed. This is also how the router's parsed
+parameters (D-10) reach the qualitative path.
+
+### Not yet run
+
+The API key is being created. Chroma add / filtered query / resume were tested locally
+with fake vectors; everything except the API calls is verified.
