@@ -715,6 +715,19 @@ adding a piece, so a chunk could overshoot by a whole paragraph plus the overlap
 *Fix:* lines are the unit, not blocks; the size check runs BEFORE a piece is added.
 *Result:* 100% of chunks carry a subheading, median 388 words.
 
+### D-32 - `sections_index.csv` carries every filing field; the chunker reads two inputs, not three
+
+*What:* the sections index already copied five filing columns forward (ticker, fiscal_year,
+calendar_year, accession_number, doc_url), yet the chunker still opened
+`filings_10k_10yr.csv` to look up `company` and `report_date` - and re-read `doc_url` it
+already had. Copying bought no simplification while the join remained.
+*Fix:* `company` and `report_date` are added to the sections index (now 14 columns), and
+the chunker drops `INDEX_CSV`, the `meta` lookup, the per-row `meta.loc[...]`, and the
+"chunks point at filings not in the index" assertion - that check is now structural,
+since a chunk cannot exist without the section row it came from.
+*Result:* identical output - 192 sections, 6,986 chunks, `company` / `report_date` /
+`doc_url` populated on all 6,986 rows.
+
 ### D-27 - Page furniture removed in two passes
 
 Fixed patterns (bare page numbers, "Table of Contents", "PART II", "Item 7."), then any

@@ -4,8 +4,8 @@
 SEC EDGAR ingestion pipeline - Capstone
 Step 8 / Path A: section text -> retrieval chunks with metadata.
 
-Reads  : sections_index.csv + sections/*.txt   (path_a_sections.py)
-         filings_10k_10yr.csv                  (filing metadata each chunk carries)
+Reads  : sections_index.csv + sections/*.txt   (path_a_sections.py - it carries every
+                                                filing field a chunk needs, see D-32)
 Writes : chunks.csv          one row per chunk: text + metadata + stable chunk_id
          chunks_summary.csv  per filing x section counts, for checking
 
@@ -46,7 +46,6 @@ print(f"ROOT = {ROOT}")
 
 SECTIONS_DIR = os.path.join(DATA_DIR, "sections")
 SECTIONS_CSV = os.path.join(DATA_DIR, "sections_index.csv")
-INDEX_CSV    = os.path.join(DATA_DIR, "filings_10k_10yr.csv")
 OUTPUT_CSV   = os.path.join(DATA_DIR, "chunks.csv")
 SUMMARY_CSV  = os.path.join(DATA_DIR, "chunks_summary.csv")
 
@@ -169,15 +168,12 @@ def chunk_section(text):
 """## 4. Build every chunk"""
 
 sections = pd.read_csv(SECTIONS_CSV, dtype={"accession_number": str})
-index = pd.read_csv(INDEX_CSV, dtype={"cik_padded": str, "accession_number": str})
-meta = index.set_index("accession_number")[["company", "report_date", "doc_url"]]
 print(f"{len(sections)} sections from {sections['accession_number'].nunique()} filings")
 
 rows = []
 for s in sections.itertuples():
     with open(os.path.join(SECTIONS_DIR, s.file), encoding="utf-8") as fh:
         text = clean_section(fh.read())
-    m = meta.loc[s.accession_number]
     for i, (body, subheading) in enumerate(chunk_section(text)):
         # The prefix is embedded WITH the body: it is what lets a chunk answer
         # "NVIDIA 2023 supply-chain risk" instead of matching any company's boilerplate.
@@ -186,11 +182,11 @@ for s in sections.itertuples():
             prefix += f" | {subheading}"
         rows.append(dict(
             chunk_id=f"{s.accession_number.replace('-', '')}_{s.section}_{i:04d}",
-            ticker=s.ticker, company=m.company,
+            ticker=s.ticker, company=s.company,
             fiscal_year=s.fiscal_year, calendar_year=s.calendar_year,
             section=s.section, subheading=subheading, chunk_index=i,
-            accession_number=s.accession_number, report_date=m.report_date,
-            doc_url=m.doc_url, words=len(body.split()),
+            accession_number=s.accession_number, report_date=s.report_date,
+            doc_url=s.doc_url, words=len(body.split()),
             text=f"{prefix}\n\n{body}",
         ))
 
@@ -209,8 +205,6 @@ print("\nChunks per company:")
 print(chunks.groupby("ticker")["chunk_id"].count().to_string())
 
 assert chunks["chunk_id"].is_unique, "chunk_id must be unique - it is the citation key"
-missing = set(chunks["accession_number"]) - set(index["accession_number"])
-assert not missing, f"chunks point at filings that are not in the index: {missing}"
 
 print(f"\nChunks over the {MAX_WORDS}-word ceiling: {(chunks['words'] > MAX_WORDS).sum()}")
 print(f"Chunks under 20 words: {(chunks['words'] < 20).sum()}")

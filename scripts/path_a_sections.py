@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Path_A_Sections.ipynb
 
 SEC EDGAR ingestion pipeline - Capstone
@@ -233,8 +232,9 @@ for f in todo.itertuples(index=False):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(body)
         rows.append(dict(
-            ticker=f.ticker, fiscal_year=f.fiscal_year, calendar_year=f.calendar_year,
-            accession_number=f.accession_number, section=name,
+            ticker=f.ticker, company=f.company,
+            fiscal_year=f.fiscal_year, calendar_year=f.calendar_year,
+            accession_number=f.accession_number, report_date=f.report_date, section=name,
             chars=len(body), words=len(body.split()),
             doc_chars=len(text), start_pos=start, flag=flag,
             file=os.path.basename(path), doc_url=f.doc_url,
