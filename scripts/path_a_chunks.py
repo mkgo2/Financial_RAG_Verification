@@ -35,6 +35,7 @@ try:
 except ImportError:                       # not in Colab: repo root is this script's parent
     ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if "__file__" in globals() else os.getcwd())
+    
 # Folder layout (see README.md): data/ holds pipeline inputs and outputs, ground_truth/ the
 # hand-checked values and verification report, reports/ run logs and evaluation output.
 DATA_DIR    = os.path.join(ROOT, "data")

@@ -45,6 +45,13 @@ for d in (DATA_DIR, GT_DIR, REPORTS_DIR):
     os.makedirs(d, exist_ok=True)
 print(f"ROOT = {ROOT}")
 
+# Colab starts clean every session, and neither package is preinstalled.
+if IN_COLAB:
+    import subprocess
+    import sys
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "chromadb", "google-genai"],
+                   check=True)
+
 CHUNKS_CSV = os.path.join(DATA_DIR, "chunks.csv")
 LOG_CSV    = os.path.join(REPORTS_DIR, "embed_log.csv")
 CHROMA_DIR = os.path.join(DATA_DIR, "chroma")
