@@ -63,6 +63,9 @@ COLLECTION = "filings_10k"
 # Check the model name and your limits in AI Studio before a long run - the embedding
 # models and their free-tier quotas change (NOTES D-9, C-2).
 EMBED_MODEL = "gemini-embedding-001"
+# Keys created from 28 May 2026 are "auth keys" (AQ.Ab8..., bound to a service account).
+# The legacy v1beta surface rejects them with 401 ACCESS_TOKEN_TYPE_UNSUPPORTED, so pin v1.
+API_VERSION = "v1"
 DIMENSIONS  = 1536       # 3072 is the default; 1536 halves the store at ~no quality cost
 TASK_DOC    = "RETRIEVAL_DOCUMENT"   # documents and queries are embedded DIFFERENTLY
 TASK_QUERY  = "RETRIEVAL_QUERY"      # - using the wrong one quietly degrades every search
@@ -112,7 +115,8 @@ from google import genai
 from google.genai import types
 import chromadb
 
-client = genai.Client(api_key=API_KEY)
+client = genai.Client(api_key=API_KEY,
+                      http_options=types.HttpOptions(api_version=API_VERSION))
 
 """## 3. Embedding helper
 
