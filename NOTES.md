@@ -763,10 +763,46 @@ accession_number), so "NVDA 2024 MD&A" is a hard pre-filter in Chroma rather tha
 something the embedding is trusted to have noticed. This is also how the router's parsed
 parameters (D-10) reach the qualitative path.
 
-### Not yet run
+### I-21 - Gemini auth keys cannot reach the Generative Language API (blocked, worked around)
 
-The API key is being created. Chroma add / filtered query / resume were tested locally
-with fake vectors; everything except the API calls is verified.
+*What:* every call returned `401 UNAUTHENTICATED` / `ACCESS_TOKEN_TYPE_UNSUPPORTED`, on
+`v1` and `v1beta`, by query parameter and by header, with a freshly created key.
+*Why:* since **28 May 2026** every new AI Studio key is an **auth key** - format
+`AQ.Ab8...`, 53 chars, bound to a service account - not the old `AIza...` standard key.
+This endpoint rejects that credential type outright. Not a quota, SDK or code problem;
+the free tier was never reached.
+*Time cost:* most of a session. The fix was to stop debugging Google auth and switch
+backends. Revisit only if the key situation changes (a standard key, or Vertex AI with a
+service-account JSON and billing enabled).
+
+### D-33 - `EMBED_BACKEND`: local embeddings by default, Gemini optional
+
+`"local"` runs `BAAI/bge-small-en-v1.5` through sentence-transformers: 384 dimensions,
+no key, no quota, free. `"gemini"` keeps the API path for later comparison. The two are
+NOT interchangeable - vectors from different models cannot be compared - so each backend
+gets **its own collection** (`filings_10k_local` / `filings_10k_gemini`) and switching
+means re-embedding everything. Pick one before the evaluation runs and keep it.
+bge wants its instruction on the QUERY only, documents bare - the same asymmetry Gemini
+gets from RETRIEVAL_QUERY / RETRIEVAL_DOCUMENT (D-29).
+
+### Step 9 result (2026-10-07)
+
+**6,986 / 6,986 chunks embedded**, store 149 MB at `data/chroma/`. ~19s per 256 chunks on
+CPU (~9 min); a Colab T4 does it in about two minutes. The resume path was proven on real
+data: a run cut off at 4,096 chunks picked up exactly where it stopped.
+
+Smoke tests: MD&A margin questions and the metadata filters work - "AI regulation,
+calendar_year 2025" correctly returned **fiscal 2026** filings for ORCL / MSFT / NVDA,
+which is the fiscal-to-calendar mapping (D-16) proving itself end to end.
+
+### O-15 - Near-duplicate chunks crowd out the top-k
+
+"competition from cloud providers building their own chips" returned the SAME MSFT
+boilerplate paragraph five times, once per year 2018-2022. Risk-factor language barely
+changes year to year, so without a diversity cap one company-year family fills every
+slot. **Fix belongs in the qualitative path, not the store:** retrieve more than needed,
+then keep at most 1-2 chunks per filing. Also seen: generic section-opening chunks
+("ITEM 1A. RISK FACTORS In evaluating NVIDIA...") rank highly on broad questions.
 
 ---
 

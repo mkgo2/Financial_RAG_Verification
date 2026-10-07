@@ -45,12 +45,20 @@ for d in (DATA_DIR, GT_DIR, REPORTS_DIR):
     os.makedirs(d, exist_ok=True)
 print(f"ROOT = {ROOT}")
 
-# Colab starts clean every session, and neither package is preinstalled.
+# Which embedder builds the store. The two are NOT interchangeable: vectors from
+# different models cannot be compared, so each backend gets its own collection and
+# switching means re-embedding everything (keep one choice for the whole evaluation).
+#   "local"  - sentence-transformers on the GPU. No key, no quota, free, ~minutes.
+#   "gemini" - Gemini embeddings. Needs a working API key (see NOTES I-21).
+EMBED_BACKEND = "local"
+
+# Colab starts clean every session, and none of these are preinstalled.
 if IN_COLAB:
     import subprocess
     import sys
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "chromadb", "google-genai"],
-                   check=True)
+    packages = (["chromadb", "sentence-transformers"] if EMBED_BACKEND == "local"
+                else ["chromadb", "google-genai"])
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *packages], check=True)
 
 CHUNKS_CSV = os.path.join(DATA_DIR, "chunks.csv")
 LOG_CSV    = os.path.join(REPORTS_DIR, "embed_log.csv")
@@ -58,7 +66,7 @@ CHROMA_DIR = os.path.join(DATA_DIR, "chroma")
 # I-15: a database on a Drive mount silently ends up empty - build on local disk, copy after.
 CHROMA_BUILD = "/content/chroma" if IN_COLAB else CHROMA_DIR
 
-COLLECTION = "filings_10k"
+COLLECTION = f"filings_10k_{EMBED_BACKEND}"      # never mix models in one collection
 
 # Check the model name and your limits in AI Studio before a long run - the embedding
 # models and their free-tier quotas change (NOTES D-9, C-2).
@@ -70,8 +78,14 @@ DIMENSIONS  = 1536       # 3072 is the default; 1536 halves the store at ~no qua
 TASK_DOC    = "RETRIEVAL_DOCUMENT"   # documents and queries are embedded DIFFERENTLY
 TASK_QUERY  = "RETRIEVAL_QUERY"      # - using the wrong one quietly degrades every search
 
-BATCH_SIZE  = 50         # contents per request
-PAUSE       = 1.0        # seconds between requests - free tier is rate-limited per minute
+# Local backend. 384 dimensions, 512-token input limit - our ~380-word chunks fit, the
+# 46 longest lose a sentence or two off the end. bge wants an instruction on the QUERY
+# only; documents are embedded bare, the asymmetry Gemini gets from its task types.
+LOCAL_MODEL  = "BAAI/bge-small-en-v1.5"
+LOCAL_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+BATCH_SIZE  = 256 if EMBED_BACKEND == "local" else 50   # texts per batch
+PAUSE       = 0.0 if EMBED_BACKEND == "local" else 1.0  # API free tier is rate-limited
 MAX_RETRIES = 5          # on 429 / transient errors, with exponential backoff
 
 # Quick retrieval check at the end. Each costs one query embedding, nothing else.
@@ -103,20 +117,28 @@ words = chunks["words"].sum()
 print(f"{len(chunks):,} chunks | ~{words * 1.3 / 1e6:.1f}M tokens | "
       f"{-(-len(chunks) // BATCH_SIZE)} batches of {BATCH_SIZE}")
 
-if not API_KEY:
-    raise SystemExit(
-        "\nNo API key found. Set GEMINI_API_KEY and re-run:\n"
-        '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
-        '  permanent :  setx GEMINI_API_KEY "your-key"   (then open a new shell)\n'
-        "  Colab     :  key icon in the sidebar -> GEMINI_API_KEY -> notebook access on\n"
-        "Nothing has been written; the script is resumable, so just run it again.")
-
-from google import genai
-from google.genai import types
 import chromadb
 
-client = genai.Client(api_key=API_KEY,
-                      http_options=types.HttpOptions(api_version=API_VERSION))
+if EMBED_BACKEND == "local":
+    import torch
+    from sentence_transformers import SentenceTransformer
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    encoder = SentenceTransformer(LOCAL_MODEL, device=device)
+    MODEL_NAME, DIMENSIONS = LOCAL_MODEL, encoder.get_sentence_embedding_dimension()
+    print(f"local encoder: {LOCAL_MODEL} on {device}, {DIMENSIONS} dimensions")
+else:
+    if not API_KEY:
+        raise SystemExit(
+            "\nNo API key found. Set GEMINI_API_KEY and re-run:\n"
+            '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
+            '  permanent :  setx GEMINI_API_KEY "your-key"   (then open a new shell)\n'
+            "  Colab     :  key icon in the sidebar -> GEMINI_API_KEY -> notebook access on\n"
+            "Or set EMBED_BACKEND = 'local' above, which needs no key at all.")
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=API_KEY,
+                          http_options=types.HttpOptions(api_version=API_VERSION))
+    MODEL_NAME = EMBED_MODEL
 
 """## 3. Embedding helper
 
@@ -127,6 +149,11 @@ daily cap the run stops cleanly with everything so far already stored.
 
 def embed(texts, task_type):
     """-> list of vectors, one per text. Raises only after MAX_RETRIES failures."""
+    if EMBED_BACKEND == "local":
+        if task_type == TASK_QUERY:
+            texts = [LOCAL_QUERY_PREFIX + t for t in texts]
+        return encoder.encode(texts, batch_size=32, normalize_embeddings=True,
+                              show_progress_bar=False).tolist()
     for attempt in range(MAX_RETRIES):
         try:
             r = client.models.embed_content(
@@ -162,7 +189,7 @@ os.makedirs(CHROMA_BUILD, exist_ok=True)
 chroma = chromadb.PersistentClient(path=CHROMA_BUILD)
 collection = chroma.get_or_create_collection(
     name=COLLECTION,
-    metadata={"hnsw:space": "cosine", "model": EMBED_MODEL, "dimensions": DIMENSIONS},
+    metadata={"hnsw:space": "cosine", "model": MODEL_NAME, "dimensions": DIMENSIONS},
 )
 
 done = set(collection.get(include=[])["ids"])
