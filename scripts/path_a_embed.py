@@ -81,13 +81,18 @@ SMOKE_TESTS = [
 
 """## 2. Key, client, and the chunks"""
 
-API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+API_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 if not API_KEY and IN_COLAB:
     try:
         from google.colab import userdata
-        API_KEY = userdata.get("GEMINI_API_KEY")
+        API_KEY = (userdata.get("GEMINI_API_KEY") or "").strip()
     except Exception as e:                # not set, or access not granted to this notebook
         print(f"Colab secret not available: {e}")
+
+# Vertex AI mode ignores API keys and expects OAuth, which surfaces as a confusing
+# "401 UNAUTHENTICATED: Expected OAuth 2 access token". Force the API-key path.
+for v in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"):
+    os.environ.pop(v, None)
 
 chunks = pd.read_csv(CHUNKS_CSV, dtype={"accession_number": str})
 chunks["subheading"] = chunks["subheading"].fillna("")
