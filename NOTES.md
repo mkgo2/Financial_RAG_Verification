@@ -777,8 +777,11 @@ service-account JSON and billing enabled).
 
 ### D-33 - `EMBED_BACKEND`: local embeddings by default, Gemini optional
 
-`"local"` runs `BAAI/bge-small-en-v1.5` through sentence-transformers: 384 dimensions,
-no key, no quota, free. `"gemini"` keeps the API path for later comparison. The two are
+`"local"` runs `BAAI/bge-large-en-v1.5` through sentence-transformers: 1024 dimensions,
+no key, no quota, free. (The first build used `bge-small`, 384 dims, while the API was
+still being diagnosed; re-embedded with `bge-large` on 2026-10-12 - MTEB retrieval 54.29
+vs 51.68.) The model name is part of the collection name, so a model change creates a new
+collection instead of silently polluting the old one. `"gemini"` keeps the API path for later comparison. The two are
 NOT interchangeable - vectors from different models cannot be compared - so each backend
 gets **its own collection** (`filings_10k_local` / `filings_10k_gemini`) and switching
 means re-embedding everything. Pick one before the evaluation runs and keep it.

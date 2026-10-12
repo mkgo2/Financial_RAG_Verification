@@ -66,7 +66,6 @@ CHROMA_DIR = os.path.join(DATA_DIR, "chroma")
 # I-15: a database on a Drive mount silently ends up empty - build on local disk, copy after.
 CHROMA_BUILD = "/content/chroma" if IN_COLAB else CHROMA_DIR
 
-COLLECTION = f"filings_10k_{EMBED_BACKEND}"      # never mix models in one collection
 
 # Check the model name and your limits in AI Studio before a long run - the embedding
 # models and their free-tier quotas change (NOTES D-9, C-2).
@@ -81,8 +80,13 @@ TASK_QUERY  = "RETRIEVAL_QUERY"      # - using the wrong one quietly degrades ev
 # Local backend. 384 dimensions, 512-token input limit - our ~380-word chunks fit, the
 # 46 longest lose a sentence or two off the end. bge wants an instruction on the QUERY
 # only; documents are embedded bare, the asymmetry Gemini gets from its task types.
-LOCAL_MODEL  = "BAAI/bge-small-en-v1.5"
+LOCAL_MODEL  = "BAAI/bge-large-en-v1.5"
 LOCAL_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+# The model is part of the collection name, so a model change cannot silently land in a
+# store built by a different one - it creates a new collection instead (D-33).
+_model_tag = (LOCAL_MODEL if EMBED_BACKEND == "local" else EMBED_MODEL).split("/")[-1].replace(".", "-")
+COLLECTION = f"filings_10k_{EMBED_BACKEND}_{_model_tag}"
 
 BATCH_SIZE  = 256 if EMBED_BACKEND == "local" else 50   # texts per batch
 PAUSE       = 0.0 if EMBED_BACKEND == "local" else 1.0  # API free tier is rate-limited
