@@ -44,7 +44,7 @@ writes its **own Chroma collection**, because vectors from different models cann
 compared — switching means re-embedding everything, so one choice is kept for the whole
 evaluation.
 
-## Why `BAAI/bge-small-en-v1.5` is a defensible substitute
+## Why `BAAI/bge-large-en-v1.5` is a defensible substitute
 
 Selection criteria, in order: (1) strong published retrieval scores, (2) runs free and
 offline, (3) 512-token input, which fits our ~500-token chunks, (4) a query/document
@@ -55,19 +55,19 @@ benchmark; we did not re-run it):
 
 | Model | Dim | Seq | MTEB avg (56) | Retrieval (15) |
 |---|---|---|---|---|
-| bge-large-en-v1.5 | 1024 | 512 | 64.23 | 54.29 |
+| **bge-large-en-v1.5 (ours)** | **1024** | **512** | **64.23** | **54.29** |
 | bge-base-en-v1.5 | 768 | 512 | 63.55 | 53.25 |
-| **bge-small-en-v1.5 (ours)** | **384** | **512** | **62.17** | **51.68** |
+| bge-small-en-v1.5 (first build) | 384 | 512 | 62.17 | 51.68 |
 | gte-base | 768 | 512 | 62.39 | 51.14 |
 | e5-base-v2 | 768 | 512 | 61.50 | 50.29 |
 | text-embedding-ada-002 (OpenAI) | 1536 | 8192 | 60.99 | 49.25 |
 | all-mpnet-base-v2 | 768 | 514 | 57.78 | 43.81 |
 
-The honest summary: at 384 dimensions it scores **above a widely used commercial API
-model** on retrieval and sits ~2.6 points below its own large variant. It is not
-state-of-the-art, and `bge-base` or `bge-large` would score higher at 2x / 4x the
-dimensions — an easy upgrade (change one constant, re-embed) if retrieval proves to be the
-weak link in evaluation.
+The honest summary: this is the strongest model in the family, and it scores **above a
+widely used commercial API model** — 54.29 on retrieval against `text-embedding-ada-002`
+at 49.25. The corpus was first embedded with `bge-small` (51.68) while the API problem was
+being diagnosed, then re-embedded with `bge-large` once the backend was settled. The model
+name is part of the collection name, so the two stores cannot be confused.
 
 Like Gemini, it is used asymmetrically: the instruction *"Represent this sentence for
 searching relevant passages:"* is prefixed to **queries only**, documents are embedded
@@ -80,6 +80,7 @@ bare. That mirrors Gemini's `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT` task types.
 - **MTEB is a general benchmark**, not a financial-filings one. The retrieval evaluation
   planned for this project is the measurement that matters here.
 - The 512-token limit truncates the 46 longest chunks (0.7%) by a sentence or two.
+- Store size: 152 MB for 6,986 vectors at 1024 dimensions.
 
 ## Effect on the project
 
