@@ -71,6 +71,9 @@ MAX_NEW_TOKENS = 700
 TOP_K          = 6     # passages handed to synthesis
 RETRIEVE_K     = 30    # fetched before the diversity cap below
 MAX_PER_FILING = 2     # O-15: without this, one company's boilerplate fills every slot
+PASSAGE_CHARS  = 3700  # per-passage ceiling in the synthesis prompt. Above the longest
+                       # chunk (3,626 chars), so it guards against a pathological chunk
+                       # without trimming a normal one - D-26.
 
 WINDOW = (2016, 2025)  # calendar years covered by the corpus (D-13)
 
@@ -382,7 +385,7 @@ def synthesise(question, numbers_text, hits):
     if hits:
         passages = "PASSAGES (from the filings):\n" + "\n\n".join(
             f"[{h['chunk_id']}] {h['ticker']} fiscal {h['fiscal_year']} "
-            f"({h['section']}):\n{' '.join(h['text'].split())[:1200]}" for h in hits)
+            f"({h['section']}):\n{' '.join(h['text'].split())[:PASSAGE_CHARS]}" for h in hits)
     return llm(SYNTH_PROMPT.format(question=question, numbers=numbers, passages=passages,
                                    example=hits[0]["chunk_id"] if hits else "chunk_id"),
                system=SYNTH_SYSTEM)

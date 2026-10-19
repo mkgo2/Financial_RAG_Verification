@@ -905,3 +905,25 @@ against coverage. Needs the real model before any conclusion.
 (should be ~30 MB) - a partial copy from Drive, so queries fail with
 "Error finding id". The Drive copy is intact. Re-copy the whole folder including the
 UUID-named subdirectories, which hold the actual index.
+
+### D-38 - Synthesis sees the WHOLE retrieved chunk, not a trimmed head
+
+`synthesise()` originally truncated each passage at `[:1200]` characters, a number carried
+over from the Step-4 cost model's per-call token budget (NOTES "Synthesis 1,675"). That
+budget was fixed while chunk size was still a plan. Measured against the chunks actually
+built: mean 2,583 chars, median 2,682, max 3,626 - because financial prose runs ~6.8
+chars/word, not the ~5 the token heuristic assumes. So 380 words became ~2,580 chars, and
+the cap discarded **53.8% of all passage text on 98.3% of chunks**.
+
+The failure was invisible. Ranking used the full chunk, so a passage could be retrieved
+*because of* its second half and then be handed to the model without it - producing false
+abstentions ("the evidence does not answer this") and citations pointing at text the writer
+never saw. A verifier reading the full chunk from Chroma would disagree with the writer in
+both directions, which breaks the answer -> evidence -> verifier chain (D-10).
+
+Replaced with `PASSAGE_CHARS = 3700`, above the longest chunk: it still guards against a
+pathological chunk but never trims a normal one. Cost of the change: synthesis input rises
+from ~2,200 to ~4,200 tokens - far inside Qwen3-4B's context window, and zero on the local
+backend. **Relevance and answer quality are the priority at this stage; cost is revisited
+after the eval numbers exist.** If the budget later needs cutting, lower `TOP_K` rather
+than reinstating a per-passage trim: four whole passages beat six amputated ones.

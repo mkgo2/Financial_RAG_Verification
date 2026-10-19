@@ -14,48 +14,60 @@ check that the figures are right, and the write-up should not claim it is.
 
 ---
 
-## Phase 1 - The question set
+## Phase 1 - The question set (an Excel workbook, not a markdown table)
 
-Everything downstream needs labels, so this comes first.
+`eval/evaluation_set.xlsx`, one sheet per group plus a schema sheet. Excel because you
+fill the ground truth by hand and a spreadsheet is the right tool for that; the harness
+reads it with pandas.
 
-| Group | n | How the gold answer is produced | Effort |
+| Sheet | n | Why this size | Labelling |
 |---|---|---|---|
-| A. Quantitative | 100 | **Generated from the database.** 5 computations x 10 companies x 2 year spans. The expected value comes from the same SQL the pipeline uses, so the label is free and exact. | script |
-| B. Qualitative ("why", "what risks") | 30 | Hand-labelled: the filing(s) and section that answer it. | ~2 h |
-| C. Hybrid | 15 | Both of the above. | ~1 h |
-| D. Unsupported | 25 | Rule-based: company outside the ten, year outside 2016-2025, metric we do not store, forecasts, segment figures (AWS margin), stock price. | ~30 min |
-| **Total** | **170** | | **~4 h of labelling** |
+| `quant` | 40 | extends the 40 already drafted in `validation_questions_quant.md` | expected value auto-filled from the database, you confirm |
+| `qualitative` | 35 | enough to measure retrieval per section | you: filings + chunks + a model answer |
+| `hybrid` | 55 | **the research contribution** - number and narrative in one answer | you: both of the above |
+| `unsupported` | 20 | without these, routing cannot be scored 4-way and abstention cannot be measured at all | rule-based, quick |
+| **Total** | **150** | | |
 
-Group A is the professor's near-identical-pairs idea: the same company, metric and years
-asked four ways - "what was X", "how much did X change", "by what percentage", "why did X
-change" - so three of them must route quantitative with different `computation` values and
-the fourth must route qualitative. Linguistically similar, operationally different.
+The `unsupported` sheet is small but not optional: a 4-class router evaluated on 3 classes
+reports an accuracy that hides its most important failure mode. It splits two ways, and
+they are scored separately:
+- **not in the corpus**: company outside the ten, year outside 2016-2025, share price,
+  forecast -> must abstain;
+- **in the text but not in the table**: AWS segment margin, "management's strategy" ->
+  must route to retrieval, NOT abstain.
 
-Group D deliberately separates the two kinds of unanswerable:
-- **not in the corpus at all** (Tesla, 2027, stock price) - must abstain;
-- **in the text but not in the table** (AWS segment margin, "what is management's strategy")
-  - must route to retrieval, NOT abstain. Mixing these makes the system look more cautious
-  than it is.
+### Columns
 
-### Label schema (`eval/questions.csv`)
+Shared: `question_id, question, group, expected_route, expected_tickers,
+expected_start_year, expected_end_year, expected_section, note`
+Quantitative: `expected_metric, expected_computation, expected_value, expected_unit`
+Qualitative: `expected_filings` (accession numbers), `expected_chunks` (chunk ids),
+`gold_answer` (your own one-paragraph answer, used to judge the generated one)
+Hybrid: all of the above.
 
-```
-question_id, question, group, expected_route, expected_computation,
-expected_tickers, expected_start_year, expected_end_year, expected_metric,
-expected_section, expected_value, expected_filings, answerable, note
-```
+### Two levels of retrieval ground truth, measuring different things
 
-`expected_filings` is a list of accession numbers for groups B and C.
+Your framing, and it is the right one:
 
-### Retrieval gold: filing-level, not chunk-level
+| Level | Label | What it tests | Coverage |
+|---|---|---|---|
+| **Filing** | accession numbers that can answer the question | metadata stamping: did ticker / calendar_year / section filtering put us in the right document | **all 150** |
+| **Chunk** | chunk ids that actually contain the answer | the embedding model: within the right document, does the vector search find the right passage | **~40, stratified** |
 
-A passage is "correct" if it comes from **the right company, year and section**, not from a
-specific hand-picked chunk. Reasons: cheap enough to label 45 questions in an afternoon,
-objective (no judgement about which of three overlapping chunks is best), and stable when
-chunk size changes - which matters because the whole point of Phase 3 is to vary chunk
-size. Chunk-level labels for a 15-question subset as a sanity check, stretch goal.
+Why chunk level is a subset and not all 150: recall needs *every* relevant chunk known,
+out of 6,986. At ~20 candidates reviewed per question that is 2,200 judgements - 6-10
+hours, against 13 days that also contain tuning and the write-up. Filing-level labels are
+minutes per question and cover everything; chunk-level on 40 questions is enough to
+measure the embedder.
 
----
+### Making chunk labelling feasible: pooling
+
+For each question in the chunk-labelled subset, candidates are pooled from **three**
+retrievers - our dense index, BM25 keyword search, and a second embedding model - then
+de-duplicated and presented for judgement with their text. Pooling from several methods is
+the standard approach (TREC) and avoids the obvious trap: if candidates come only from our
+own retriever, the labels are defined by what it already finds and recall is guaranteed to
+look good. Reported honestly as **pool-limited recall**.
 
 ## Phase 2 - The harness and the metrics
 
@@ -80,11 +92,15 @@ the output so a result can always be traced back to the settings that produced i
 - exact match against the expected value (relative tolerance 0.5%)
 - error taxonomy when wrong: wrong metric / wrong year / wrong company / wrong computation
 
-**Grounding** (no API key needed for either)
-- citation validity: every `[chunk_id]` in the answer exists and was actually retrieved
-- numeric containment: every number in the answer appears in the evidence given to it.
-  This catches the failure the 0.5B model showed - inventing "$100 billion" - automatically.
-- LLM-as-judge for claim support: stretch, needs a working key
+**Grounding - a different question from retrieval accuracy**
+Retrieval accuracy asks *did we fetch the right evidence*. Grounding asks *did the model
+stick to the evidence it was handed*, right or wrong. Both checks are string operations on
+data we already have: no API key, no judge model, no labels from you.
+- citation validity: every `[chunk_id]` in the answer exists and was in fact retrieved
+- numeric containment: every number in the answer appears in the evidence. This is what
+  catches "Tesla's revenue is around $100 billion" - that figure was in no passage and no
+  SQL row - automatically, on every question.
+- claim-level support by an LLM judge: stretch, needs a working key
 
 **Abstention**
 - risk-coverage curve and its area (AURC), reported separately for the two kinds of
@@ -101,21 +117,34 @@ the output so a result can always be traced back to the settings that produced i
 
 Two classes of parameter, and the difference decides how many we can try:
 
-**Cheap - no re-embedding, no LLM.** Retrieval-only metrics (recall@k, MRR) on the 45
-labelled questions. A full grid runs in minutes and is perfectly reproducible.
-- `top_k`: 3, 6, 10, 20
-- `max_per_filing`: 1, 2, 3, unlimited
-- query prefix on / off (does the bge instruction actually help here?)
-- distance cut-off: none vs drop hits above a threshold (feeds abstention)
+**Cheap - no re-embedding, no LLM.** Retrieval-only metrics on the labelled questions.
+Because no model is called, the **full grid** is affordable: every permutation, scored on
+exactly the same questions, in minutes.
+
+| Parameter | Values | Count |
+|---|---|---|
+| `top_k` | 3, 6, 10, 20 | 4 |
+| `max_per_filing` | 1, 2, 3, unlimited | 4 |
+| query prefix | on, off | 2 |
+| distance cut-off | none, 0.35, 0.45 | 3 |
+| metadata filter | router params, ticker only, none | 3 |
+
+288 permutations x 150 questions. One embedding pass per question is reused across the
+whole grid, so this is seconds of compute, not hours. Output: a ranked table, plus the
+marginal effect of each parameter on recall@k with the others held fixed - which is the
+part that goes in the report, because "we tried 288 and picked the best" invites
+overfitting to 150 questions. Report the top configurations within noise of each other
+rather than a single winner.
 
 **Expensive - requires re-embedding the corpus (~10 min each on a T4).** Budget three:
 - chunk 250 words / overlap 40
 - chunk 380 / overlap 60 (current)
 - chunk 600 / overlap 100
 
-Measure retrieval quality for each, pick the best, then run the full pipeline end to end
-**once** per finalist rather than for every grid point. Rationale: retrieval quality is
-necessary for answer quality, measurable without the LLM, and 100x cheaper to sweep.
+Note the interaction: chunk size changes what "a relevant chunk" even is, so **chunk-level**
+labels are not comparable across re-embeds, while **filing-level** labels are. Chunk size
+is therefore judged on filing-level recall, and chunk-level metrics are reported only
+within a fixed chunking.
 
 Deliverable: a table of recall@6 by configuration, and a short statement of which
 parameter actually mattered. My expectation, to be falsified: `max_per_filing` matters
@@ -164,6 +193,33 @@ three evaluation criteria.
 **Stretch**: Phase 4 strategies, LLM-judge grounding, chunk-level labels.
 
 ---
+
+## Scalability - what survives 10x more filings, and what does not
+
+The verification story only holds if checks run **without a human per item**. That is the
+line to draw in the write-up, because the manual work in this project is all *evaluation*,
+not *operation*.
+
+**Scales as built** (deterministic, O(n), no human):
+- provenance and metadata stamping: calendar-year binning from period dates, fiscal-year
+  label verified against XBRL `fy`, source filing recorded per figure
+- ground truth levels 1-2: every value re-checked against SEC's own data and, sampled,
+  against the filing's XBRL instance
+- accounting identities, tag-switch classification, restatement detection
+- answer-time checks: numbers recomputed from SQL, citations string-matched, narrative
+  cross-checked against the computed figure
+
+**Does not scale, and the honest fix for each:**
+| Manual today | Why | Scalable version |
+|---|---|---|
+| Extension tags hand-mapped for ORCL / NVDA | an extension tag's meaning needs a human to read the statement | the discovery report already written, plus a review queue - a human sees only the unmapped tags, not every company |
+| Level-3 ground truth (hand-copied figures) | reading printed statements | sample with a confidence interval instead of exhaustive checking |
+| These evaluation labels | the benchmark itself | one-off cost; it does not grow with the corpus |
+| Section extraction patterns | filings drift in format | already pattern-based with length and boundary checks that fail loudly; new failures surface as flags, not silent errors |
+
+Stated plainly: **adding the eleventh company costs one review of its unmapped tags and
+nothing else.** Adding the hundredth costs the same per company, and every other check
+runs automatically.
 
 ## Risks
 
