@@ -984,3 +984,42 @@ dropped ones labelled "per-filing cap".
 `import sklearn` started failing with "An Application Control policy has blocked this
 file" after `transformers` pulled a new version. `pip install --force-reinstall
 scikit-learn` fixed it. Laptop-only; Colab is unaffected.
+
+---
+
+## Step 13 - The evaluation workbook (2026-10-20)
+
+`scripts/build_eval_set.py` -> `eval/evaluation_set.xlsx`. **150 questions**: 40
+quantitative, 40 qualitative, 70 hybrid, with **40 unsupported distributed 10 / 10 / 20**
+so abstention is measured per question type rather than once globally.
+
+Generated, not hand-typed, so it can be rebuilt when a label scheme changes. A1-A8,
+B1-B8 and C1-C9 are ported verbatim from `validation_questions_quant.md`; the rest are
+drafted in the same style, each carrying a `test` column naming the failure it targets.
+
+**73 expected values are pre-filled from `capstone.db`** - every single-company question
+with a year range. Verified against the hand-checked anchors: NVDA calendar 2024 revenue
+130,497,000,000, 2023->2024 change +114.2%. Multi-company and open-ended rows are left
+blank deliberately: they need judgement, not a query.
+
+Question design, beyond coverage:
+- **Near-identical quadruples** (H11-H42): the same company and metric asked four ways -
+  lookup, absolute change, percentage change, and "why" - so three must route
+  quantitative with different `computation` values and the fourth must reach the
+  narrative. 8 companies x 4. This is the professor's suggestion 3 made concrete.
+- **Cross-check questions** (X1-X10): "management said results improved - is that
+  consistent with the reported margin?" His suggestion 1, where the two paths can
+  contradict each other.
+- **Trap questions on known data issues**: ASC 606 restatements (B12, X6, X7), split
+  adjustment (B10, B11), derived metrics (B14, X8), summed extension tags (B13),
+  predecessor CIK (B9), Amazon's non-comparable gross margin (X9), tag switches (X10).
+- **Two kinds of unsupported, scored separately**: absent from the corpus (out-of-scope
+  company, year outside the window, share price, forecast) versus present in the text but
+  not in the tables (AWS segment margin, customer counts) - the second must retrieve, not
+  abstain.
+
+### O-18 - 110 questions still need hand labels
+
+`expected_filings`, `gold_quote` (pasted passage) and `gold_answer` are empty by design.
+Drafted questions also assume the filing discusses the topic - that assumption is
+confirmed or corrected during labelling. The quote-to-span converter is not built yet.

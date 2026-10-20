@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sqlite3
+import textwrap
 import time
 
 import pandas as pd
@@ -77,6 +78,31 @@ PASSAGE_CHARS  = 3700  # per-passage ceiling in the synthesis prompt. Above the 
                        # without trimming a normal one - D-26.
 
 WINDOW = (2016, 2025)  # calendar years covered by the corpus (D-13)
+
+# CAPSTONE_TRACE=1 prints every intermediate AT THE POINT IT IS PRODUCED, inside the
+# function that produces it. `verbose` in answer() summarises afterwards; this shows the
+# raw values in order, so the question -> route -> SQL/vector -> answer chain can be read
+# off the terminal instead of inferred. Off by default: eval runs must stay quiet.
+TRACE = os.environ.get("CAPSTONE_TRACE", "0") == "1"
+
+
+def trace(where, label, value=None, limit=2000):
+    """Print one intermediate value, tagged with the function that made it."""
+    if not TRACE:
+        return
+    head = f"--- {where}() | {label} "
+    print("\n" + head + "-" * max(3, 92 - len(head)))
+    if value is None:
+        return
+    if isinstance(value, (dict, list)):
+        body = json.dumps(value, indent=2, default=str)
+    elif isinstance(value, pd.DataFrame):
+        body = value.to_string(max_rows=15)
+    else:
+        body = str(value)
+    if len(body) > limit:
+        body = body[:limit] + f"\n... [{len(body) - limit:,} more chars]"
+    print(textwrap.indent(body, "  "))
 
 if IN_COLAB:
     import subprocess
@@ -225,11 +251,16 @@ Rules:
 
 
 def route(question):
-    out = llm_json(ROUTER_PROMPT.format(
+    trace("route", "QUESTION as received", question)
+    prompt = ROUTER_PROMPT.format(
         question=question, tickers=", ".join(TICKERS),
         fact_metrics=", ".join(FACT_METRICS), view_metrics=", ".join(VIEW_METRICS),
         y0=WINDOW[0], y1=WINDOW[1], routes=ROUTES, computations=COMPUTATIONS,
-        sections=SECTIONS), system=ROUTER_SYSTEM)
+        sections=SECTIONS)
+    trace("route", "prompt built from the DB vocabulary, sent to llm()", prompt)
+    out = llm_json(prompt, system=ROUTER_SYSTEM)
+    trace("route", "raw reply from llm(), before any parsing", last_raw.get("text", ""))
+    trace("route", "parsed JSON returned by llm_json()", out)
 
     # A schema keeps the parse honest; it says nothing about whether the route is RIGHT,
     # which is exactly what the router-accuracy evaluation has to measure.
@@ -247,6 +278,8 @@ def route(question):
     r["raw"] = last_raw.get("text", "")
     for y in ("start_year", "end_year"):
         r[y] = int(r[y]) if isinstance(r[y], (int, float, str)) and str(r[y]).isdigit() else None
+    trace("route", "params AFTER closed-set validation (what the paths actually get)",
+          {k: v for k, v in r.items() if k != "raw"})
     return r
 
 """## 5. Quantitative path - parameterised SQL, never free-text SQL
@@ -267,6 +300,9 @@ def quant(params):
     y0 = params["start_year"] or WINDOW[0]
     y1 = params["end_year"] or params["start_year"] or WINDOW[1]
     marks = ",".join("?" * len(tickers))
+    trace("quant", "router nulls resolved into concrete filters",
+          {"metric": metric, "source": METRICS[metric]["source"], "unit": METRICS[metric]["unit"],
+           "tickers": tickers, "y0": y0, "y1": y1, "placeholders": marks})
 
     if METRICS[metric]["source"] == "view":
         sql = (f"SELECT ticker, calendar_year, fiscal_year, {metric} AS value, "
@@ -282,8 +318,12 @@ def quant(params):
         args = (*tickers, metric, y0, y1)
 
     last_query["sql"], last_query["args"] = sql, list(args)
+    trace("quant", "SQL template chosen (" + METRICS[metric]["source"] + " branch)", sql)
+    trace("quant", "values bound to the ? placeholders, in order", list(args))
     rows = pd.read_sql_query(sql, conn, params=args)
+    trace("quant", f"rows returned by SQLite ({len(rows)})", rows)
     if rows.empty:
+        trace("quant", "EMPTY result - returning an honest-failure string")
         return rows, [], f"no data for {metric}, {tickers}, {y0}-{y1}"
 
     # The computation the router asked for, done in pandas - auditable, and identical for
@@ -336,8 +376,11 @@ def quant(params):
                   accession_number=r.accession_number,
                   doc_url=getattr(r, "doc_url", ""))
              for i, r in enumerate(rows.itertuples(), start=1)]
-    return (rows, facts,
-            "\n".join(out + [f"({f})" for f in flags] + [f"(note: {n})" for n in notes]))
+    summary = "\n".join(out + [f"({f})" for f in flags] + [f"(note: {n})" for n in notes])
+    trace("quant", f"citable figures, one key per row ({len(facts)}; first 6 shown)",
+          facts[:6])
+    trace("quant", 'computation "' + params["computation"] + '" applied in pandas', summary)
+    return rows, facts, summary
 
 """## 6. Qualitative path - retrieval with a diversity cap
 
@@ -358,10 +401,17 @@ def retrieve(question, params, k=TOP_K):
     if params["end_year"]:
         where.append({"calendar_year": {"$lte": params["end_year"]}})
     where = where[0] if len(where) == 1 else ({"$and": where} if where else None)
+    trace("retrieve", "metadata filter built from the router params", where)
 
+    trace("retrieve", "text actually embedded (BGE prefix + raw question)",
+          QUERY_PREFIX + question)
     q = encoder.encode([QUERY_PREFIX + question], normalize_embeddings=True).tolist()
+    trace("retrieve", f"query vector: {len(q[0])} dims, first 8",
+          [round(x, 4) for x in q[0][:8]])
     res = collection.query(query_embeddings=q, n_results=RETRIEVE_K, where=where,
                            include=["metadatas", "documents", "distances"])
+    trace("retrieve",
+          f"candidates returned by Chroma: {len(res['ids'][0])} (asked for {RETRIEVE_K})")
 
     hits, candidates, per_filing = [], [], {}
     for rank, (cid, meta, doc, dist) in enumerate(zip(
@@ -384,6 +434,18 @@ def retrieve(question, params, k=TOP_K):
         if kept:
             per_filing[acc] = per_filing.get(acc, 0) + 1
             hits.append(hit)
+    if TRACE:
+        trace("retrieve",
+              f"diversity cap walk - {len(candidates)} candidates in distance order, "
+              f"max {MAX_PER_FILING} per filing, stop at {k}")
+        print(f"  {'#':>3} {'dist':>6} {'ticker':<7}{'FY':<6}{'section':<14}"
+              f"{'accession':<22}{'kept':<6}why")
+        for c in candidates:
+            print(f"  {c['rank']:>3} {c['distance']:>6} {c['ticker']:<7}"
+                  f"{c['fiscal_year']:<6}{c['section']:<14}{c['accession_number']:<22}"
+                  f"{('YES' if c['kept'] else 'no'):<6}{c['dropped']}")
+        trace("retrieve", f"kept {len(hits)} passages",
+              [{k2: v for k2, v in h.items() if k2 != "text"} for h in hits])
     return hits, candidates
 
 """## 7. Synthesis
@@ -429,9 +491,15 @@ def synthesise(question, numbers, hits):
         passages = "PASSAGES (from the filings):\n" + "\n\n".join(
             f"[{h['chunk_id']}] {h['ticker']} fiscal {h['fiscal_year']} "
             f"({h['section']}):\n{' '.join(h['text'].split())[:PASSAGE_CHARS]}" for h in hits)
-    return llm(SYNTH_PROMPT.format(question=question, numbers=numbers, passages=passages,
-                                   example=hits[0]["chunk_id"] if hits else "chunk_id"),
-               system=SYNTH_SYSTEM)
+    prompt = SYNTH_PROMPT.format(question=question, numbers=numbers, passages=passages,
+                                 example=hits[0]["chunk_id"] if hits else "chunk_id")
+    trace("synthesise", "NUMBERS block (from quant, via numbers_block)", numbers or "(empty)")
+    trace("synthesise", f"PASSAGES block ({len(hits)} passages, "
+                        f"{len(passages):,} chars)", passages or "(empty)")
+    trace("synthesise", "full prompt sent to llm()", prompt, limit=6000)
+    out = llm(prompt, system=SYNTH_SYSTEM)
+    trace("synthesise", "ANSWER returned by llm()", out)
+    return out
 
 """## 8. End to end"""
 
