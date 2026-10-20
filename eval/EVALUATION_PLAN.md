@@ -20,17 +20,18 @@ check that the figures are right, and the write-up should not claim it is.
 fill the ground truth by hand and a spreadsheet is the right tool for that; the harness
 reads it with pandas.
 
-| Sheet | n | Why this size | Labelling |
+| Sheet | n | of which unsupported | Labelling |
 |---|---|---|---|
-| `quant` | 40 | extends the 40 already drafted in `validation_questions_quant.md` | expected value auto-filled from the database, you confirm |
-| `qualitative` | 35 | enough to measure retrieval per section | you: filings + chunks + a model answer |
-| `hybrid` | 55 | **the research contribution** - number and narrative in one answer | you: both of the above |
-| `unsupported` | 20 | without these, routing cannot be scored 4-way and abstention cannot be measured at all | rule-based, quick |
-| **Total** | **150** | | |
+| `quant` | 40 | 10 | expected value auto-filled from the database, you confirm |
+| `qualitative` | 40 | 10 | you: filings + gold quotes + a model answer |
+| `hybrid` | 70 | 20 | you: both of the above. **The research contribution** |
+| **Total** | **150** | **40** | 110 answerable questions to label |
 
-The `unsupported` sheet is small but not optional: a 4-class router evaluated on 3 classes
-reports an accuracy that hides its most important failure mode. It splits two ways, and
-they are scored separately:
+Unsupported questions sit **inside each group** rather than in a sheet of their own, so
+abstention is measured per question type - a more useful result than one global number,
+because a system may abstain correctly on an unknown company yet fail on an unknown metric.
+
+Unsupported questions split two ways, scored separately:
 - **not in the corpus**: company outside the ten, year outside 2016-2025, share price,
   forecast -> must abstain;
 - **in the text but not in the table**: AWS segment margin, "management's strategy" ->
@@ -52,22 +53,42 @@ Your framing, and it is the right one:
 | Level | Label | What it tests | Coverage |
 |---|---|---|---|
 | **Filing** | accession numbers that can answer the question | metadata stamping: did ticker / calendar_year / section filtering put us in the right document | **all 150** |
-| **Chunk** | chunk ids that actually contain the answer | the embedding model: within the right document, does the vector search find the right passage | **~40, stratified** |
+| **Chunk** | spans that contain the answer, from `gold_quote` | the embedding model: within the right document, does the vector search find the right passage | **all 110 answerable** |
 
-Why chunk level is a subset and not all 150: recall needs *every* relevant chunk known,
-out of 6,986. At ~20 candidates reviewed per question that is 2,200 judgements - 6-10
-hours, against 13 days that also contain tuning and the write-up. Filing-level labels are
-minutes per question and cover everything; chunk-level on 40 questions is enough to
-measure the embedder.
+### Labelling: paste the sentence, not the chunk id
 
-### Making chunk labelling feasible: pooling
+No candidate pooling. Labels are made by **reading the section text**, which keeps them
+independent of any retriever - pooled labels inherit the blind spots of whatever built the
+pool, so a passage none of them surfaced is never judged and recall flatters itself.
 
-For each question in the chunk-labelled subset, candidates are pooled from **three**
-retrievers - our dense index, BM25 keyword search, and a second embedding model - then
-de-duplicated and presented for judgement with their text. Pooling from several methods is
-the standard approach (TREC) and avoids the obvious trap: if candidates come only from our
-own retriever, the labels are defined by what it already finds and recall is guaranteed to
-look good. Reported honestly as **pool-limited recall**.
+Workflow per question: open the section file in `data/sections/`, find the passage that
+answers it, paste that text into `gold_quote`. A script locates it in the section
+(whitespace-normalised exact search) and converts it to a character span. If a quote
+cannot be found, that row is flagged, never silently skipped.
+
+From one span, both metrics follow automatically:
+- **filing-level gold**: the accession the section belongs to;
+- **chunk-level gold, for any chunking**: every chunk whose character range overlaps the
+  span by at least 50% of the span or 20% of the chunk.
+
+### Why spans and not chunk ids: labels that survive re-chunking
+
+A chunk id (`<accession>_<section>_<index>`) belongs to one chunking run. Change the chunk
+size and `..._0042` is different text, so chunk-id labels are void for every other
+configuration - 110 questions would need labelling three times for a three-point chunk-size
+sweep. Character spans are chunking-independent: label once, derive chunk-level gold for
+every configuration.
+
+This needs `char_start` / `char_end` on each chunk, which `path_a_chunks.py` does not yet
+record. Adding them is a few lines and a chunking re-run; **no re-embedding**, since the
+text of each chunk is unchanged.
+
+### Scope of the recall measurement, stated honestly
+
+Gold covers the passages identified by the labeller in the filings listed in
+`expected_filings`. A question may be answerable from a company-year that was never read,
+and a retrieval hit there scores as a miss. Reported as **recall over labelled relevant
+passages**, not as absolute recall - the same property every TREC-style benchmark has.
 
 ## Phase 2 - The harness and the metrics
 
