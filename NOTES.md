@@ -927,3 +927,60 @@ from ~2,200 to ~4,200 tokens - far inside Qwen3-4B's context window, and zero on
 backend. **Relevance and answer quality are the priority at this stage; cost is revisited
 after the eval numbers exist.** If the budget later needs cutting, lower `TOP_K` rather
 than reinstating a per-passage trim: four whole passages beat six amputated ones.
+
+---
+
+## Step 12 - Evaluation groundwork: spans, citations, traces (2026-10-20)
+
+Prerequisites for the evaluation set, built before any labelling so the labels stay valid.
+
+### D-38 - Chunks carry character spans, and gold is a pasted quote
+
+`chunks.csv` gains `section_file`, `char_start`, `char_end`: where the chunk sits in its
+section file. Evaluation gold is therefore a **quote pasted from the section text**, which
+a script locates and converts to a character span; chunk-level relevance is then derived
+by span overlap.
+
+*Why not label chunk ids:* a chunk id belongs to one chunking run. Change the chunk size
+and `..._0042` is different text, so chunk-id labels would have to be redone for every
+configuration in the sweep - 110 questions x 3 chunkings. Spans are chunking-independent:
+label once, derive gold for any configuration.
+
+*Why not candidate pooling:* labels made by reading the section text are
+retriever-independent. Pooled candidates inherit the blind spots of whatever built the
+pool, so a passage none of them surfaced is never judged and recall flatters itself.
+
+*Implementation:* `clean_section()` now FILTERS lines while keeping each line's position,
+rather than building a cleaned string. Overlap tails are located by **word-index
+arithmetic**, not text search - a tail spanning a piece boundary joins with a space where
+the file has a newline, so searching for its text fails (it did, on 3% of chunks).
+*Verified:* chunk text is **byte-identical** to before (6,986 rows, same ids), so the
+embedded store stays valid; 98.4% of spans end exactly on their own text, and the
+remainder are chunks whose inherited tail begins either side of a removed furniture line -
+one chunk in 6,986 has a real offset error.
+
+### D-39 - Numbers are citable, like passages
+
+The quant path returns `facts`: one row per figure with a key (`N1`, `N2`, ...), its
+value, unit, company, calendar and fiscal year, and **the accession number it came from**.
+The synthesis prompt requires `[N1]` for figures and `[chunk_id]` for text.
+*Why:* the model previously echoed the numbers line - `[MSFT: 2023=$29,510,000,000]` -
+which looks like a citation and verifies nothing. Now both kinds of claim can be checked
+mechanically: the key must exist, and the value behind it must match what the answer says.
+
+### D-40 - Every question writes a trace
+
+`answer(q, trace_file=...)` appends one JSON object per question to
+`reports/trace_<run>.jsonl`: router raw reply (so a parse failure is visible), the SQL and
+its parameters, every fact with its source, **every retrieval candidate with the reason it
+was kept or dropped**, the hits, the answer, per-stage timings and the full config.
+The evaluation harness reads this file instead of re-running anything, and a retrieval
+failure can be read off the trace rather than guessed at.
+*Verified:* 6 hits kept from 30 candidates across 3 filings, 2 per filing, with the
+dropped ones labelled "per-filing cap".
+
+### I-23 - Local environment: a blocked scikit-learn DLL
+
+`import sklearn` started failing with "An Application Control policy has blocked this
+file" after `transformers` pulled a new version. `pip install --force-reinstall
+scikit-learn` fixed it. Laptop-only; Colab is unaffected.

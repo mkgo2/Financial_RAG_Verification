@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 
 import pandas as pd
 
@@ -147,6 +148,9 @@ else:
         return (r.text or "").strip()
 
 
+last_raw = {}            # the model's unparsed reply, kept for the trace
+
+
 def llm_json(prompt, system, retries=2):
     """LLM output parsed as JSON. Small models wrap JSON in prose or code fences, so the
     first {...} block is extracted rather than trusting the whole reply."""
@@ -154,6 +158,7 @@ def llm_json(prompt, system, retries=2):
         raw = llm(prompt if attempt == 0 else
                   prompt + "\n\nReturn ONLY the JSON object. No explanation, no code fence.",
                   system=system)
+        last_raw["text"] = raw
         m = re.search(r"\{.*\}", raw, re.S)
         if m:
             try:
@@ -230,7 +235,8 @@ def route(question):
     # which is exactly what the router-accuracy evaluation has to measure.
     r = {"route": "hybrid", "tickers": [], "start_year": None, "end_year": None,
          "metric": None, "computation": "value", "section": "any",
-         "reasoning": "router failed to parse - defaulted to hybrid", "confidence": 0.0}
+         "reasoning": "router failed to parse - defaulted to hybrid", "confidence": 0.0,
+         "raw": ""}
     if out:
         r.update({k: v for k, v in out.items() if k in r})
     r["route"] = r["route"] if r["route"] in ROUTES else "hybrid"
@@ -238,6 +244,7 @@ def route(question):
     r["section"] = r["section"] if r["section"] in SECTIONS else "any"
     r["tickers"] = [t for t in (r["tickers"] or []) if t in TICKERS]
     r["metric"] = r["metric"] if r["metric"] in METRICS else None
+    r["raw"] = last_raw.get("text", "")
     for y in ("start_year", "end_year"):
         r[y] = int(r[y]) if isinstance(r[y], (int, float, str)) and str(r[y]).isdigit() else None
     return r
@@ -248,10 +255,13 @@ The router chooses WHAT to ask for; these templates decide how to ask it. The LL
 reach the database, so it cannot invent a column, a filter or an arithmetic step.
 """
 
+last_query = {}          # the SQL actually executed, kept for the trace
+
+
 def quant(params):
     metric = params["metric"]
     if not metric:
-        return pd.DataFrame(), "no metric identified"
+        return pd.DataFrame(), [], "no metric identified"
 
     tickers = params["tickers"] or TICKERS
     y0 = params["start_year"] or WINDOW[0]
@@ -271,9 +281,10 @@ def quant(params):
                f"AND f.calendar_year BETWEEN ? AND ? ORDER BY f.ticker, f.calendar_year")
         args = (*tickers, metric, y0, y1)
 
+    last_query["sql"], last_query["args"] = sql, list(args)
     rows = pd.read_sql_query(sql, conn, params=args)
     if rows.empty:
-        return rows, f"no data for {metric}, {tickers}, {y0}-{y1}"
+        return rows, [], f"no data for {metric}, {tickers}, {y0}-{y1}"
 
     # The computation the router asked for, done in pandas - auditable, and identical for
     # every question of that type (the professor's lookup / change / percentage split).
@@ -315,7 +326,18 @@ def quant(params):
     if "derived" in rows and rows["derived"].any():
         flags.append("some values are derived, not reported as a line item")
     notes = [n for n in rows.get("note", pd.Series(dtype=str)).dropna().unique() if n]
-    return rows, "\n".join(out + [f"({f})" for f in flags] + [f"(note: {n})" for n in notes])
+
+    # Every figure gets a citation key and a traceable source, so a numeric claim in the
+    # answer can be checked the same way a quoted sentence can: [N3] must exist, and the
+    # value the answer states must be the value behind it.
+    facts = [dict(key=f"N{i}", ticker=r.ticker, metric=metric,
+                  calendar_year=int(r.calendar_year), fiscal_year=int(r.fiscal_year),
+                  value=float(r.value), display=fmt(r.value), unit=unit,
+                  accession_number=r.accession_number,
+                  doc_url=getattr(r, "doc_url", ""))
+             for i, r in enumerate(rows.itertuples(), start=1)]
+    return (rows, facts,
+            "\n".join(out + [f"({f})" for f in flags] + [f"(note: {n})" for n in notes]))
 
 """## 6. Qualitative path - retrieval with a diversity cap
 
@@ -341,19 +363,28 @@ def retrieve(question, params, k=TOP_K):
     res = collection.query(query_embeddings=q, n_results=RETRIEVE_K, where=where,
                            include=["metadatas", "documents", "distances"])
 
-    hits, per_filing = [], {}
-    for cid, meta, doc, dist in zip(res["ids"][0], res["metadatas"][0],
-                                    res["documents"][0], res["distances"][0]):
+    hits, candidates, per_filing = [], [], {}
+    for rank, (cid, meta, doc, dist) in enumerate(zip(
+            res["ids"][0], res["metadatas"][0], res["documents"][0], res["distances"][0]), 1):
         acc = meta["accession_number"]
-        if per_filing.get(acc, 0) >= MAX_PER_FILING:
-            continue
-        per_filing[acc] = per_filing.get(acc, 0) + 1
-        hits.append(dict(chunk_id=cid, ticker=meta["ticker"], fiscal_year=meta["fiscal_year"],
-                         calendar_year=meta["calendar_year"], section=meta["section"],
-                         distance=round(dist, 3), doc_url=meta["doc_url"], text=doc))
-        if len(hits) == k:
-            break
-    return hits
+        hit = dict(chunk_id=cid, ticker=meta["ticker"], fiscal_year=meta["fiscal_year"],
+                   calendar_year=meta["calendar_year"], section=meta["section"],
+                   accession_number=acc, distance=round(dist, 3),
+                   doc_url=meta["doc_url"], text=doc)
+        kept = len(hits) < k and per_filing.get(acc, 0) < MAX_PER_FILING
+        # Every candidate is recorded with the reason it did or did not survive, so a
+        # retrieval failure can be read off the trace instead of guessed at.
+        candidates.append(dict(rank=rank, chunk_id=cid, ticker=meta["ticker"],
+                               fiscal_year=meta["fiscal_year"], section=meta["section"],
+                               accession_number=acc, distance=round(dist, 3),
+                               kept=kept,
+                               dropped="" if kept else
+                               ("per-filing cap" if per_filing.get(acc, 0) >= MAX_PER_FILING
+                                else "below top_k")))
+        if kept:
+            per_filing[acc] = per_filing.get(acc, 0) + 1
+            hits.append(hit)
+    return hits, candidates
 
 """## 7. Synthesis
 
@@ -373,14 +404,26 @@ SYNTH_PROMPT = """QUESTION: {question}
 
 Write the answer:
 - Use only the evidence above. If it does not answer the question, say so plainly.
-- Quote figures exactly as given; do not recompute or round them differently.
-- After any claim taken from a passage, cite its chunk id in square brackets, e.g. [{example}].
+- Quote figures exactly as given; do not recompute, re-scale or re-round them.
+- Cite every figure with its key in square brackets, e.g. [N1].
+- Cite every claim taken from a passage with its chunk id, e.g. [{example}].
 - Two to five sentences. No preamble, no bullet list, no repetition of the question.
 """
 
 
-def synthesise(question, numbers_text, hits):
-    numbers = f"NUMBERS (from the filings database):\n{numbers_text}" if numbers_text else ""
+def numbers_block(facts, summary):
+    """The figures as citable evidence: one key per figure, each with the filing it came
+    from, plus the summary line for whatever computation was asked for."""
+    if not facts and not summary:
+        return ""
+    lines = [f"[{f['key']}] {f['ticker']} {f['metric']}, calendar {f['calendar_year']} "
+             f"(fiscal {f['fiscal_year']}): {f['display']}"
+             f"  - source: accession {f['accession_number']}" for f in facts]
+    out = "NUMBERS (from the filings database, each with its source filing):\n" + "\n".join(lines)
+    return out + (f"\n\nCOMPUTED:\n{summary}" if summary else "")
+
+
+def synthesise(question, numbers, hits):
     passages = ""
     if hits:
         passages = "PASSAGES (from the filings):\n" + "\n\n".join(
@@ -392,10 +435,16 @@ def synthesise(question, numbers_text, hits):
 
 """## 8. End to end"""
 
-def answer(question, verbose=True):
+def answer(question, verbose=True, trace_file=None):
+    """Answer one question. Returns the answer AND every intermediate, so the evaluation
+    harness never has to re-run anything to find out what happened."""
+    t0 = time.time()
     params = route(question)
-    rows, numbers_text = pd.DataFrame(), ""
-    hits = []
+    t_route = time.time() - t0
+
+    rows, facts, numbers_text, hits, candidates = pd.DataFrame(), [], "", [], []
+    sql = {}
+    t_quant = t_qual = t_synth = 0.0
 
     if params["route"] == "unsupported":
         text = ("I cannot answer this from the filings in scope. "
@@ -404,28 +453,64 @@ def answer(question, verbose=True):
                 f"metrics listed in the database.")
     else:
         if params["route"] in ("quantitative", "hybrid"):
-            rows, numbers_text = quant(params)
+            t = time.time()
+            last_query.clear()
+            rows, facts, numbers_text = quant(params)
+            sql, t_quant = dict(last_query), time.time() - t
         if params["route"] in ("qualitative", "hybrid"):
-            hits = retrieve(question, params)
-        text = synthesise(question, numbers_text, hits)
+            t = time.time()
+            hits, candidates = retrieve(question, params)
+            t_qual = time.time() - t
+        t = time.time()
+        text = synthesise(question, numbers_block(facts, numbers_text), hits)
+        t_synth = time.time() - t
 
-    result = dict(question=question, params=params, numbers=numbers_text,
-                  rows=rows, hits=hits, answer=text)
+    trace = dict(
+        question=question, route=params["route"], params=params,
+        router_raw=params.get("raw"), sql=sql,
+        facts=facts, numbers_summary=numbers_text,
+        candidates=candidates,
+        hits=[{k: v for k, v in h.items() if k != "text"} for h in hits],
+        answer=text,
+        timings={"route": round(t_route, 2), "quant": round(t_quant, 2),
+                 "retrieve": round(t_qual, 2), "synthesise": round(t_synth, 2),
+                 "total": round(time.time() - t0, 2)},
+        config=dict(llm=LOCAL_LLM if LLM_BACKEND == "local" else GEMINI_LLM,
+                    embedder=EMBED_MODEL, collection=COLLECTION, top_k=TOP_K,
+                    retrieve_k=RETRIEVE_K, max_per_filing=MAX_PER_FILING))
+    if trace_file:
+        os.makedirs(os.path.dirname(trace_file) or ".", exist_ok=True)
+        with open(trace_file, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(trace, default=str) + "\n")
+
     if verbose:
         print(f"\nQ: {question}")
-        print(f"   route={params['route']} metric={params['metric']} "
+        print(f"  ROUTE   {params['route']}  metric={params['metric']} "
               f"computation={params['computation']} tickers={params['tickers'] or 'all'} "
               f"years={params['start_year']}-{params['end_year']} "
-              f"conf={params['confidence']}")
-        print(f"   why: {params['reasoning']}")
+              f"confidence={params['confidence']}")
+        print(f"          why: {params['reasoning']}")
+        if sql.get("sql"):
+            print(f"  SQL     {' '.join(sql['sql'].split())[:150]}")
+            print(f"          params={sql['args']} -> {len(rows)} rows")
+        for f in facts[:8]:
+            print(f"  [{f['key']}]{'':<4}{f['ticker']} {f['metric']} {f['calendar_year']} "
+                  f"= {f['display']}  (accession {f['accession_number']})")
+        if len(facts) > 8:
+            print(f"          ... {len(facts) - 8} more figures")
         if numbers_text:
-            print("   numbers:\n     " + numbers_text.replace("\n", "\n     "))
-        if hits:
-            print("   passages: " + ", ".join(
-                f"{h['ticker']}FY{h['fiscal_year']}/{h['section']}({h['distance']})"
-                for h in hits))
-        print(f"\nA: {text}\n" + "-" * 90)
-    return result
+            print("  COMPUTED " + numbers_text.replace("\n", "\n           "))
+        if candidates:
+            print(f"  RETRIEVED {len(hits)} of {len(candidates)} candidates "
+                  f"(cap {MAX_PER_FILING}/filing):")
+            for c in candidates:
+                mark = "  keep" if c["kept"] else f"  drop ({c['dropped']})"
+                print(f"   {mark:<22} {c['distance']:<6} {c['ticker']} FY{c['fiscal_year']} "
+                      f"{c['section']:<13} {c['chunk_id']}")
+        print(f"\nA: {text}")
+        print(f"   [{trace['timings']['total']}s total: route {trace['timings']['route']}s, "
+              f"retrieve {trace['timings']['retrieve']}s]\n" + "-" * 90)
+    return trace
 
 
 DEMO = [
@@ -439,5 +524,7 @@ DEMO = [
 ]
 
 if __name__ == "__main__":
+    run = os.path.join(REPORTS_DIR, f"trace_{time.strftime('%Y%m%d_%H%M')}.jsonl")
     for q in DEMO:
-        answer(q)
+        answer(q, trace_file=run)
+    print(f"Trace written to {run}")
