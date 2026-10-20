@@ -81,21 +81,28 @@ FURNITURE_RE = re.compile("|".join(FURNITURE), re.I)
 
 
 def clean_section(text, repeat_min=4, short_line=80):
+    """-> [(line, char_start, char_end)] for the lines worth keeping.
+
+    Lines are FILTERED, never rewritten, and each one keeps its position in the original
+    section file. That is what lets evaluation gold be a pasted quote: the quote is found
+    in the file, turned into a character span, and compared against these offsets (D-38).
+    """
+    counts, out, pos = {}, [], 0
     lines = text.split("\n")
-    counts = {}
     for ln in lines:
         s = ln.strip()
         if s and len(s) <= short_line:
             counts[s] = counts.get(s, 0) + 1
-    kept = []
     for ln in lines:
         s = ln.strip()
-        if FURNITURE_RE.match(s):
+        start = pos + (len(ln) - len(ln.lstrip()))
+        pos += len(ln) + 1                              # +1 for the newline that split ate
+        if not s or FURNITURE_RE.match(s):
             continue
-        if s and len(s) <= short_line and counts[s] >= repeat_min:
-            continue                       # a running header, whatever it says
-        kept.append(s)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+        if len(s) <= short_line and counts[s] >= repeat_min:
+            continue                                    # a running header, whatever it says
+        out.append((s, start, start + len(s)))
+    return out
 
 """## 3. Chunking
 
@@ -106,16 +113,28 @@ chunk is emitted before any piece would push it past MAX_WORDS, so a chunk never
 mid-sentence and never runs far over budget.
 """
 
-def split_paragraph(par, max_words):
-    """Sentence-wise split of an over-long paragraph."""
-    out, buf = [], []
+def split_paragraph(par, max_words, start=0):
+    """Sentence-wise split of an over-long paragraph -> [(text, char_start, char_end)].
+
+    Offsets are found by walking the original line, so they stay true even though the
+    pieces are rebuilt by joining sentences with a single space.
+    """
+    out, buf, cursor = [], [], 0
+
+    def flush():
+        text = " ".join(buf)
+        first = par.index(buf[0], cursor)
+        last = par.index(buf[-1], first) + len(buf[-1])
+        out.append((text, start + first, start + last))
+        return last
+
     for s in re.split(r"(?<=[.!?])\s+", par):
         buf.append(s)
         if len(" ".join(buf).split()) >= max_words:
-            out.append(" ".join(buf))
+            cursor = flush()
             buf = []
     if buf:
-        out.append(" ".join(buf))
+        flush()
     return out
 
 
@@ -135,35 +154,55 @@ def overlap_tail(body, words):
     return tail[m.end():] if m else tail
 
 
-def chunk_section(text):
-    """-> list of (body, subheading) in document order."""
+def chunk_section(lines):
+    """-> list of (body, subheading, char_start, char_end) in document order.
+
+    `lines` comes from clean_section(), so every piece carries its position in the section
+    file. A chunk's span runs from its first piece to its last, INCLUDING the overlap it
+    inherited - so consecutive chunks overlap in span exactly as they do in text, and a
+    gold quote sitting in that overlap marks both chunks relevant, which is correct.
+    """
     pieces = []
-    for line in (ln.strip() for ln in text.split("\n")):
-        if line:
-            pieces.extend(split_paragraph(line, TARGET_WORDS)
-                          if len(line.split()) > TARGET_WORDS else [line])
+    for line, start, _ in lines:
+        pieces.extend(split_paragraph(line, TARGET_WORDS, start)
+                      if len(line.split()) > TARGET_WORDS else [(line, start, start + len(line))])
 
     chunks, buf, heading, buf_heading = [], [], "", ""
 
     def emit():
-        body = "\n".join(buf)
-        chunks.append((body, buf_heading))
-        return [overlap_tail(body, OVERLAP_WORDS)]
+        body = "\n".join(p[0] for p in buf)
+        chunks.append((body, buf_heading, buf[0][1], buf[-1][2]))
+        tail = overlap_tail(body, OVERLAP_WORDS)
+        # Locate the tail inside the span just emitted, so the next chunk's span starts
+        # where its inherited text actually begins.
+        # Where does the tail begin in the file? Counting WORDS is exact, where searching
+        # for its text is not: the tail joins pieces with spaces, so a tail spanning a
+        # piece boundary never matches the body verbatim.
+        n_tail = len(tail.split())
+        starts = [m.start() for m in re.finditer(r"\S+", body)]
+        at_body = starts[-n_tail] if 0 < n_tail <= len(starts) else 0
+        tail_start, cursor = buf[0][1], 0
+        for piece_text, piece_start, _ in buf:          # body = "\n".join(pieces)
+            if cursor + len(piece_text) >= at_body:
+                tail_start = piece_start + (at_body - cursor)
+                break
+            cursor += len(piece_text) + 1               # +1 for the joining newline
+        return [(tail, tail_start, buf[-1][2])]
 
     for piece in pieces:
-        if is_subheading(piece):
-            heading = piece                                  # labels whatever follows
-        words = len(" ".join(buf).split()) if buf else 0
-        if buf and words + len(piece.split()) > MAX_WORDS:   # emit BEFORE overflowing
+        if is_subheading(piece[0]):
+            heading = piece[0]                               # labels whatever follows
+        words = len(" ".join(p[0] for p in buf).split()) if buf else 0
+        if buf and words + len(piece[0].split()) > MAX_WORDS:   # emit BEFORE overflowing
             buf, buf_heading = emit(), heading
-            words = len(" ".join(buf).split())
+            words = len(" ".join(p[0] for p in buf).split())
         if not buf:
             buf_heading = heading
         buf.append(piece)
-        if words + len(piece.split()) >= TARGET_WORDS:
+        if words + len(piece[0].split()) >= TARGET_WORDS:
             buf, buf_heading = emit(), heading
-    if buf and len(" ".join(buf).split()) > OVERLAP_WORDS:   # drop a pure-overlap remainder
-        chunks.append(("\n".join(buf), buf_heading))
+    if buf and len(" ".join(p[0] for p in buf).split()) > OVERLAP_WORDS:   # not pure overlap
+        chunks.append(("\n".join(p[0] for p in buf), buf_heading, buf[0][1], buf[-1][2]))
     return chunks
 
 """## 4. Build every chunk"""
@@ -174,8 +213,8 @@ print(f"{len(sections)} sections from {sections['accession_number'].nunique()} f
 rows = []
 for s in sections.itertuples():
     with open(os.path.join(SECTIONS_DIR, s.file), encoding="utf-8") as fh:
-        text = clean_section(fh.read())
-    for i, (body, subheading) in enumerate(chunk_section(text)):
+        lines = clean_section(fh.read())
+    for i, (body, subheading, char_start, char_end) in enumerate(chunk_section(lines)):
         # The prefix is embedded WITH the body: it is what lets a chunk answer
         # "NVIDIA 2023 supply-chain risk" instead of matching any company's boilerplate.
         prefix = f"{s.ticker} fiscal {s.fiscal_year} 10-K | {SECTION_LABEL[s.section]}"
@@ -188,6 +227,9 @@ for s in sections.itertuples():
             section=s.section, subheading=subheading, chunk_index=i,
             accession_number=s.accession_number, report_date=s.report_date,
             doc_url=s.doc_url, words=len(body.split()),
+            # Position in the section FILE (data/sections/<file>), not in the chunk text -
+            # evaluation gold is a quote located in that file. See D-38.
+            section_file=s.file, char_start=char_start, char_end=char_end,
             text=f"{prefix}\n\n{body}",
         ))
 
@@ -212,6 +254,23 @@ print(f"Chunks under 20 words: {(chunks['words'] < 20).sum()}")
 print("Chunks still containing 'Table of Contents': "
       f"{chunks['text'].str.contains(r't\s?able of contents', case=False, regex=True).sum()}")
 print(f"Chunks carrying a subheading: {(chunks['subheading'].fillna('') != '').mean():.0%}")
+
+# Character spans must really locate the chunk inside its section file - this is what
+# evaluation gold depends on (D-38). The span is checked from its END, because a chunk
+# that inherited an overlap tail can begin either side of a removed furniture line, so its
+# first characters are not always contiguous in the file.
+bad_span, cache = [], {}
+for r in chunks.itertuples():
+    if r.section_file not in cache:
+        with open(os.path.join(SECTIONS_DIR, r.section_file), encoding="utf-8") as fh:
+            cache[r.section_file] = re.sub(r"\s+", " ", fh.read())
+    span = re.sub(r"\s+", " ", open(os.path.join(SECTIONS_DIR, r.section_file),
+                                    encoding="utf-8").read()[r.char_start:r.char_end])
+    body = re.sub(r"\s+", " ", r.text.split("\n\n", 1)[1]).strip()
+    if not span.strip().endswith(body[-40:]) or len(span) < len(body) * 0.8:
+        bad_span.append(r.chunk_id)
+print(f"Chunk spans that do not end on their own text: {len(bad_span)} "
+      f"({len(bad_span) / len(chunks):.1%})")
 
 print("\n--- sample chunk ---")
 print(chunks.iloc[len(chunks) // 2]["text"][:700])
