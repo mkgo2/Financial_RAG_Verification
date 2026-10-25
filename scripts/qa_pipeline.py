@@ -73,6 +73,14 @@ MAX_NEW_TOKENS = 700
 TOP_K          = 6     # passages handed to synthesis
 RETRIEVE_K     = 30    # fetched before the diversity cap below
 MAX_PER_FILING = 2     # O-15: without this, one company's boilerplate fills every slot
+
+# Reranking: a cross-encoder reads the question and the passage TOGETHER, so it judges
+# relevance directly instead of comparing two independently-made vectors. Slower per
+# candidate, which is why it reranks a shortlist the dense search produced rather than
+# the corpus. Off by default so the baseline stays the plain dense retriever.
+USE_RERANKER      = os.environ.get("CAPSTONE_RERANK", "0") == "1"
+RERANK_MODEL      = "BAAI/bge-reranker-base"
+RERANK_CANDIDATES = 50    # fetched from Chroma when reranking, instead of RETRIEVE_K
 PASSAGE_CHARS  = 3700  # per-passage ceiling in the synthesis prompt. Above the longest
                        # chunk (3,626 chars), so it guards against a pathological chunk
                        # without trimming a normal one - D-26.
@@ -127,6 +135,11 @@ EMBED_MODEL = collection.metadata["model"]
 QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
                 if "bge" in EMBED_MODEL else "")
 encoder = SentenceTransformer(EMBED_MODEL)
+reranker = None
+if USE_RERANKER:
+    from sentence_transformers import CrossEncoder
+    reranker = CrossEncoder(RERANK_MODEL)
+    print(f"reranker: {RERANK_MODEL} over {RERANK_CANDIDATES} candidates")
 
 TICKERS = [r["ticker"] for r in conn.execute("SELECT ticker FROM companies ORDER BY ticker")]
 METRICS = {r["metric"]: dict(r) for r in conn.execute("SELECT * FROM metrics")}
@@ -408,14 +421,28 @@ def retrieve(question, params, k=TOP_K):
     q = encoder.encode([QUERY_PREFIX + question], normalize_embeddings=True).tolist()
     trace("retrieve", f"query vector: {len(q[0])} dims, first 8",
           [round(x, 4) for x in q[0][:8]])
-    res = collection.query(query_embeddings=q, n_results=RETRIEVE_K, where=where,
+    n_fetch = RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K
+    res = collection.query(query_embeddings=q, n_results=n_fetch, where=where,
                            include=["metadatas", "documents", "distances"])
     trace("retrieve",
-          f"candidates returned by Chroma: {len(res['ids'][0])} (asked for {RETRIEVE_K})")
+          f"candidates returned by Chroma: {len(res['ids'][0])} (asked for {n_fetch})")
+
+    order = list(range(len(res["ids"][0])))
+    scores = [None] * len(order)
+    if USE_RERANKER and order:
+        # The cross-encoder sees question and passage together; dense order only got us a
+        # shortlist. Scores are logits - higher is better, and not comparable to distance.
+        scores = reranker.predict([[question, d] for d in res["documents"][0]]).tolist()
+        order = sorted(order, key=lambda i: -scores[i])
+        moved = sum(1 for new_i, old_i in enumerate(order) if new_i != old_i)
+        trace("retrieve", f"reranked {len(order)} candidates with {RERANK_MODEL} - "
+                          f"{moved} changed position; new top-3 were dense ranks "
+                          f"{[o + 1 for o in order[:3]]}")
 
     hits, candidates, per_filing = [], [], {}
-    for rank, (cid, meta, doc, dist) in enumerate(zip(
-            res["ids"][0], res["metadatas"][0], res["documents"][0], res["distances"][0]), 1):
+    for rank, i in enumerate(order, 1):
+        cid, meta, doc, dist = (res["ids"][0][i], res["metadatas"][0][i],
+                                res["documents"][0][i], res["distances"][0][i])
         acc = meta["accession_number"]
         hit = dict(chunk_id=cid, ticker=meta["ticker"], fiscal_year=meta["fiscal_year"],
                    calendar_year=meta["calendar_year"], section=meta["section"],
@@ -424,9 +451,12 @@ def retrieve(question, params, k=TOP_K):
         kept = len(hits) < k and per_filing.get(acc, 0) < MAX_PER_FILING
         # Every candidate is recorded with the reason it did or did not survive, so a
         # retrieval failure can be read off the trace instead of guessed at.
-        candidates.append(dict(rank=rank, chunk_id=cid, ticker=meta["ticker"],
+        candidates.append(dict(rank=rank, dense_rank=i + 1, chunk_id=cid,
+                               ticker=meta["ticker"],
                                fiscal_year=meta["fiscal_year"], section=meta["section"],
                                accession_number=acc, distance=round(dist, 3),
+                               rerank_score=(round(scores[i], 3) if scores[i] is not None
+                                             else None),
                                kept=kept,
                                dropped="" if kept else
                                ("per-filing cap" if per_filing.get(acc, 0) >= MAX_PER_FILING
@@ -438,12 +468,13 @@ def retrieve(question, params, k=TOP_K):
         trace("retrieve",
               f"diversity cap walk - {len(candidates)} candidates in distance order, "
               f"max {MAX_PER_FILING} per filing, stop at {k}")
-        print(f"  {'#':>3} {'dist':>6} {'ticker':<7}{'FY':<6}{'section':<14}"
-              f"{'accession':<22}{'kept':<6}why")
+        print(f"  {'#':>3} {'dense':>6} {'dist':>6} {'score':>7} {'ticker':<7}{'FY':<6}"
+              f"{'section':<14}{'accession':<22}{'kept':<6}why")
         for c in candidates:
-            print(f"  {c['rank']:>3} {c['distance']:>6} {c['ticker']:<7}"
-                  f"{c['fiscal_year']:<6}{c['section']:<14}{c['accession_number']:<22}"
-                  f"{('YES' if c['kept'] else 'no'):<6}{c['dropped']}")
+            score = "" if c["rerank_score"] is None else f"{c['rerank_score']:>7}"
+            print(f"  {c['rank']:>3} {c['dense_rank']:>6} {c['distance']:>6} {score:>7} "
+                  f"{c['ticker']:<7}{c['fiscal_year']:<6}{c['section']:<14}"
+                  f"{c['accession_number']:<22}{('YES' if c['kept'] else 'no'):<6}{c['dropped']}")
         trace("retrieve", f"kept {len(hits)} passages",
               [{k2: v for k2, v in h.items() if k2 != "text"} for h in hits])
     return hits, candidates
@@ -545,7 +576,9 @@ def answer(question, verbose=True, trace_file=None):
                  "total": round(time.time() - t0, 2)},
         config=dict(llm=LOCAL_LLM if LLM_BACKEND == "local" else GEMINI_LLM,
                     embedder=EMBED_MODEL, collection=COLLECTION, top_k=TOP_K,
-                    retrieve_k=RETRIEVE_K, max_per_filing=MAX_PER_FILING))
+                    retrieve_k=RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K,
+                    max_per_filing=MAX_PER_FILING,
+                    reranker=RERANK_MODEL if USE_RERANKER else "none"))
     if trace_file:
         os.makedirs(os.path.dirname(trace_file) or ".", exist_ok=True)
         with open(trace_file, "a", encoding="utf-8") as fh:

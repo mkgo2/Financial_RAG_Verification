@@ -1023,3 +1023,37 @@ Question design, beyond coverage:
 `expected_filings`, `gold_quote` (pasted passage) and `gold_answer` are empty by design.
 Drafted questions also assume the filing discusses the topic - that assumption is
 confirmed or corrected during labelling. The quote-to-span converter is not built yet.
+
+---
+
+## Step 14 - Reranker, behind a toggle (2026-10-25)
+
+Three evaluation variants agreed: **V1 dense + reranker (local, free)**, **V2 Gemini**,
+**V3 Claude Haiku**. These change different things - V1 is a RETRIEVAL change, V2 and V3
+are GENERATOR changes - so the model comparison holds retrieval fixed, and the retrieval
+comparison is scored without any LLM at all. Otherwise a difference cannot be attributed.
+
+### D-41 - `USE_RERANKER`, off by default
+
+`CAPSTONE_RERANK=1` turns on `BAAI/bge-reranker-base`: Chroma returns 50 candidates
+instead of 30, a cross-encoder scores each (question, passage) PAIR, and the diversity cap
+then runs over the reranked order. A cross-encoder reads both texts together, so it judges
+relevance directly rather than comparing two independently-made vectors - but it is far
+too slow to run over a corpus, which is why it reranks a shortlist.
+
+Every candidate now records `dense_rank`, `rank` (post-rerank) and `rerank_score`, so the
+trace shows exactly what reranking moved, and the config line in each trace says which
+variant produced it. Toggle, not a fork: one code path, one eval harness, three runs.
+
+*First observation (not a result):* on "competition from cloud providers building their
+own chips", the reranked top-6 came from dense ranks **16, 32, 23, 45, 47, 48** - it
+reorders aggressively. Whether that is better is what the labelled set decides.
+
+### O-19 - The diversity cap is per FILING, not per company
+
+Same query: all candidates, before and after reranking, were Palantir - six chunks from
+five different filings, each legally within `MAX_PER_FILING = 2`. For a broad question
+with no ticker filter, one company can still own the whole answer.
+*Fix to test in the sweep:* add `MAX_PER_TICKER` alongside `MAX_PER_FILING` and sweep
+both. Not applied yet - it is a configuration question, and the labelled set should decide
+it rather than my intuition.
