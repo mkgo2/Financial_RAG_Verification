@@ -765,6 +765,10 @@ parameters (D-10) reach the qualitative path.
 
 ### I-21 - Gemini auth keys cannot reach the Generative Language API (blocked, worked around)
 
+> **SUPERSEDED on 2026-10-25 - see I-24.** An AQ key from a new AI Studio project
+> authenticates on both surfaces. The conclusion below ("this endpoint rejects that
+> credential type outright") is false. The observation was real; the cause was not.
+
 *What:* every call returned `401 UNAUTHENTICATED` / `ACCESS_TOKEN_TYPE_UNSUPPORTED`, on
 `v1` and `v1beta`, by query parameter and by header, with a freshly created key.
 *Why:* since **28 May 2026** every new AI Studio key is an **auth key** - format
@@ -1057,3 +1061,494 @@ with no ticker filter, one company can still own the whole answer.
 *Fix to test in the sweep:* add `MAX_PER_TICKER` alongside `MAX_PER_FILING` and sweep
 both. Not applied yet - it is a configuration question, and the labelled set should decide
 it rather than my intuition.
+
+### I-24 - I-21 was wrong: the AQ key authenticates (2026-10-25)
+
+*What changed:* a key generated in a **brand-new AI Studio project** returns `200 OK` on
+`ListModels` on **both** `v1` and `v1beta`, and completes real `generateContent` and
+`embedContent` calls. Same `AQ.Ab8...` format, 53 chars, same service-account binding that
+I-21 blamed. So the credential type was never the problem.
+
+*What I-21 actually hit:* unknown, and now unrecoverable - the old key and project are
+gone. Google staff on the AI Studio forum say the 401 is "not due to AQ format keys",
+could not reproduce it, and believe it is account- or project-specific; their suggested
+step was exactly this one, a key from a fresh project. I-21 tried a new *key* in the
+existing project (attempt 7) but never a new *project*. That was the gap.
+
+*Lesson worth more than the fix:* I-21 generalised from eight failures to a platform-wide
+claim about a credential format, and the claim became the premise for D-33 and all of
+`docs/embedding_backend_note.md`. Eight failures against one project is one data point
+about that project. The cheap disconfirming test - a fresh project - sat untried for
+three weeks because the diagnosis felt complete.
+
+*Measured, not assumed:*
+
+| call | result |
+|---|---|
+| `ListModels` v1 / v1beta | 200, 60 models visible, 46 generate + 3 embed |
+| `gemini-3.5-flash-lite` generateContent | 200 in **1.2s** |
+| `gemini-3.7-flash` generateContent | 200 in **96s**, and a 503 "high demand" on the first try |
+| `gemini-embedding-001` embedContent, 1536 dims | 200 in 0.3s |
+
+*The new constraint is latency, not auth.* `gemini-3.7-flash` is the model named in
+`qa_pipeline.py`, and at ~96s per call with intermittent 503s it cannot carry a
+150-question eval (D-41's three variants would take hours per run). `gemini-3.5-flash-lite`
+is ~80x faster on the same trivial prompt and is also the cheaper row in Fork E
+(`$0.30/$2.50` vs `$0.75/$3.75`, both doubling 2027-01-01 per C-2). Whether flash-lite is
+*good enough* on answer quality is a question for the labelled set, not for me - the same
+discipline O-19 and D-41 apply to the retrieval knobs.
+
+*Still open:* whether to re-embed the corpus with `gemini-embedding-001` now that it is
+reachable. That is a real option rather than a blocked one, but it is 6,986 API calls, a
+new Chroma collection (D-33 - vectors from different models cannot be mixed), and a
+rewrite of `docs/embedding_backend_note.md`, whose entire argument rests on "Gemini
+embeddings could not be produced at all". The local bge-large store is built, measured and
+free; a head-to-head is now *possible*, which is not the same as *on the critical path*.
+
+---
+
+## Step 15 - Labelling aid: the evidence, not the labels (2026-10-26)
+
+`scripts/label_helper.py`. Six commands over the question set and the section text:
+`filings` (accession numbers per question), `audit` (does the topic appear at all),
+`show` / `pack` (candidate passages), `dump` (the whole section), `check` (pasted quote ->
+character span -> chunk-level gold). It writes no answers: `gold_quote` and `gold_answer`
+stay hand-made, which is the point of O-18.
+
+### D-42 - The aid is LEXICAL, and that is a deliberate limit
+
+Candidates are found by term matching over `data/sections/`, never by the dense retriever
+under test, so labels do not inherit the embedding model's blind spots - EVALUATION_PLAN's
+"no candidate pooling" rule. The honest caveat for the write-up: a lexical aid shares a
+blind spot with BM25, so of all the Phase 4 comparisons, hybrid BM25 + dense is the one
+this tooling could flatter. Dense retrieval and reranking are unaffected. Every pack
+carries the span offsets and the whole section is one `dump` away, so a quote can always
+be found by reading instead of matching.
+
+### I-25 - Sections are single-newline paragraphs, and recent risk factors are 1,000 words
+
+First run returned zero candidates for L1, L6, L12, L29 and H7 - all five topics that
+plainly are in those filings. Two causes, both in the splitter rather than the corpus:
+paragraphs in `data/sections/*.txt` are separated by **single** newlines (I-19 hit this
+from the other side), and the recent filings put an entire risk factor in one 500-1,000
+word paragraph, which no quotable-passage band would accept. Fixed by splitting on single
+newlines and cutting long paragraphs into ~110-word sentence windows. After the fix all 51
+quote-needing questions have candidates and none is left unsupported.
+
+*The lesson is I-24's again, one step earlier:* "the filing does not discuss this" was the
+appealing reading of an empty result, and it was wrong five times out of five. An empty
+candidate list now falls back to a one-term search rather than reporting nothing.
+
+### D-43 - Only 51 questions need a `gold_quote`, not 110
+
+O-18 said 110 questions still need hand labels. Counting what each row can actually be
+graded against:
+
+| rows | what gold is | n |
+|---|---|---|
+| qualitative route | a pasted passage | 30 + C9 |
+| hybrid, `expected_section` = mda / risk_factors (the "why" and X rows) | a passage **and** a value | 20 |
+| hybrid, `expected_section` = any (lookup / change / percent_change) | a SQL row, citable since D-39 | 30 |
+| quantitative route | a value from the database | 29 |
+
+A hybrid lookup such as H11 "What was NVIDIA's revenue in 2024?" has no narrative to
+quote: the number lives in the income statement, which is **Item 8 and not indexed at
+all** - only Item 1A and Item 7 are. Labelling it would invent work and record a passage
+the retriever is not meant to find. So the labelling job is **51 quotes + 51 gold answers**,
+and chunk-level recall is reported over those 51, not over "all 110 answerable" as
+EVALUATION_PLAN Phase 1 states. The plan's table should be corrected rather than the
+corpus extended.
+
+### O-20 - Seven quant rows still need a basis decision, not a query
+
+B1, B3, B4, B5, B6, B7, B18 are blank because each needs a judgement: a series versus one
+value (B4, B5), unweighted mean of margins versus aggregate-over-aggregate (B7), which
+companies "the cloud group" names (B18, which today means AMZN + ORCL and silently
+excludes MSFT and GOOGL). Candidate values and the judgement each one needs are in
+`reports/label_quant_blanks.md`. Two carry a data caveat worth keeping as part of the
+expected answer: B1 compares NVDA **fiscal 2025** with AMD fiscal 2024, and B6 ranks
+**nine** companies (PLTR has no 2017 filing) across a tag switch in seven of them
+(`same_concept = 0`) - which makes B6 a second X10.
+
+### O-21 - C9 is on the quant sheet with a qualitative route and a filled value
+
+`expected_route = qualitative`, `expected_value = 0.449261`. One of the two is wrong: if
+the row grades a passage it should not carry a value to match, and if it grades a value it
+is not a qualitative question. It is the only row in the workbook with that combination.
+
+---
+
+## Step 16 - Provenance audit: what `source_accn != accession_number` actually means (2026-10-27)
+
+Your check, not mine: `financials_long.csv` has **161 facts of 1,680** where the figure's
+`source_accn` is not the filing the row is attributed to, and **81 of those have
+`restated = False`** - so "it is a restatement" explains only half of them. Decomposed, it
+comes out exactly:
+
+| bucket | n | metric |
+|---|---|---|
+| identical reprint taken from a later filing | 54 | `eps_diluted` |
+| split-adjusted: `value` differs, `value_as_reported` does not | 16 | `eps_diluted` |
+| **the period's own filing never reported it under a mapped tag** | **11** | 7 USD, 2 `eps_diluted`, 2 `diluted_shares` |
+
+54 + 16 + 11 = 81. The other 80 are genuine restatements, as expected.
+
+### Why `eps_diluted` sources from a later filing: `resolve_tags` skips the tie-break
+
+In `path_b_financials.py`, the selector prefers the most precise figure and then, among
+equals, **the period's own 10-K** - so the source only points elsewhere when the figure
+changed or got more precise (I-8, and the fix for I-10). That whole branch is guarded by
+`if unit != "USD/shares"`, so per-share figures always take the most recently filed
+reprint. AMD shows it mechanically: calendar 2016 EPS sourced from the 10-K filed
+2019-02-08, 2018 from 2021-01-29, 2019 from 2022-02-03 - one cycle later each time, every
+value identical.
+
+**Not a bug, and worth keeping.** `split_factor` is assigned from `src_filed <= before`
+(D-18), so taking the newest reprint lands per-share figures on the latest split basis with
+no conversion at all. Applying the own-filing tie-break here would source every pre-split
+EPS from its own filing and then need the divide - a second chance to get it wrong. The 16
+split-adjusted rows are the ones with no later reprint available (AMZN 20:1, AVGO 10:1,
+GOOGL 20:1, NVDA 4:1 then 10:1, compounding to 40x for 2016-2018). `restated` is False on
+them because it compares as-reported against `value_latest`, *before* the split divide,
+which is right: a split is not a restatement.
+
+What is misleading is only the word. For per-share metrics `source_accn` means "the reprint
+this came from", not "the first filing to report it".
+
+### I-26 - `restated = False` hides "could not compare" inside "compared and equal"
+
+```python
+restated = pd.notna(a) and pd.notna(l) and not same_figure(a, l, u)
+```
+
+If the period's own filing used no mapped tag for that metric, `value_as_reported` is NaN
+and `restated` is False **by construction**. All 11 null-as-reported facts are therefore
+mismatches - not a coincidence but a tautology: with no own-filing value, the figure can
+only have come from somewhere else. The flag cannot distinguish the two cases, and it is
+the one place in Path B where a silence reads as a pass.
+
+Four causes behind the 11, each a different gap:
+
+| facts | cause |
+|---|---|
+| ORCL `cost_of_revenue` 2016, 2017 | the summed extension tags (Oracle reports no total) are only formable from the later filing; the two `gross_profit` rows are **derived** from them and inherit it - 4 of the 7 USD rows |
+| META `long_term_debt` 2021 = 0 | Meta had no long-term debt until the August 2022 bond issue, so the 2021 10-K tags nothing and the zero is the 2022 10-K's comparative |
+| NVDA `long_term_debt` 2019, AMZN `capex` 2017 | the own filing used a tag outside the mapping; the preferred concept appears only later |
+| GOOGL `eps_diluted` 2016, 2017 and `diluted_shares` 2022, 2023 | all four Alphabet, all `WeightedAverageNumberOfDilutedSharesOutstanding` - see O-22 |
+
+*And a null does NOT mean the number is missing from the 10-K.* Path B never parses the
+document: it reads SEC's `companyfacts` JSON, one bundle per CIK holding every XBRL fact
+every filing ever tagged, each stamped with the `accn` that filed it. A 10-K tags its own
+comparatives, so a 2019 filing contributes facts whose period `end` is 2017. `resolve_tags`
+then walks the 96 index filings and takes the pooled facts with `end == report_date`:
+`own` (same accn) fills `value_as_reported`, the selected one fills `value` and
+`source_accn`, and the row survives if **either** exists. So a row needs no fact from the
+filing it is attributed to - it is a fact about the PERIOD, attributed to that period's
+10-K as its subject.
+
+Amazon's 2017 capex proves what the null really means. The own 2017 10-K reported
+11,955,000,000 - tagged `PaymentsForProceedsFromProductiveAssets`, which is not in the
+mapping. The 2018 and 2019 10-Ks tag the identical figure as
+`PaymentsToAcquireProductiveAssets`, which is. The number was in the filing all along, and
+`value_as_reported` is null because of the concept it was tagged with, not because the
+figure was absent. META 2021 long-term debt is the opposite case and genuinely absent: only
+the 2022 10-K tags `LongTermDebtNoncurrent` for end-2021, and it tags it **0**, because
+Meta had no long-term debt until the August 2022 bond issue.
+
+*Fix:* one column, `own_reported` (or make `restated` three-state). The Step 5 risk query
+already flags these rows via `value_as_reported.isna()`; it just cannot say why they are
+risky, and neither can anything reading the database. The fix also wants a second look at
+`METRICS["capex"]["tags"]`: adding `PaymentsForProceedsFromProductiveAssets` would recover
+AMZN's own-filing value, and the unmapped-tag discovery report (Step 5) covers
+`EXTENSION_TAGS` only - standard us-gaap tags outside the list are invisible to it.
+
+### O-22 - Four Alphabet nulls on one concept family
+
+Four of the 11 are GOOGL and all four are the diluted share / EPS concept. Measured in the
+cached `companyfacts`: for end-2022, Alphabet's own 10-K (`0001652044-23-000016`) tags
+`EarningsPerShareDiluted` but **no** `WeightedAverageNumberOfDilutedSharesOutstanding` at
+all; the 2024 10-K (`0001652044-25-000014`, filed 2025-02-05) is the first to carry it, as
+a comparative. So this is not our mapping being wrong - the fact is not in the pool under
+any share-count tag until three years later.
+
+Measured across every GOOGL 10-K fact in the cache, the gap is a **tagging timeline**, not
+a one-off:
+
+| tag | first filing carrying an undimensioned fact | covers |
+|---|---|---|
+| `EarningsPerShareDiluted` | FY2018 10-K, filed 2019-02-05 | 2016 onward (2013-2014 come from the FY2015 10-K; **2015 is missing entirely**) |
+| `WeightedAverageNumberOfDilutedSharesOutstanding` | FY2024 10-K, filed 2025-02-05 | 2022 onward |
+
+So calendar 2016 and 2017 EPS exist only as comparatives in filings from 2019 and 2020, and
+the diluted share count only in filings from 2025 and 2026 - exactly what the four rows'
+`source_accn` says. The same pool shows the 20:1 split from both sides: 2020 EPS is 58.61 in
+filings up to 2022 and 2.93 in the one filed 2023-02-03; 2021 is 112.20, then 5.61.
+
+*Most likely cause, untested:* `companyfacts` carries only **undimensioned** facts, and
+Alphabet reports weighted-average shares by share class (A / B / C). If the consolidated
+total was tagged only with a class axis, companyfacts drops it. Settling this needs the
+filing's own XBRL instance, and the instance cache (51 files, sampled) has no Alphabet
+2022. Not fixed; it changes four values' provenance, no value - **except** that GOOGL 2016
+and 2017 EPS have no `value_as_reported` at all, so the database cannot show what those
+filings printed (27.85 and 18.00). `value` is 1.3925 and 0.90, the 20:1-adjusted basis,
+which appears in no document ever filed. That is B10's trap without B10's fallback: for
+NVDA and AMZN the as-reported figure sits beside the adjusted one; for Alphabet it does
+not.
+
+### D-44 - The numeric citation should carry `source_accn`, and for 11 facts must
+
+`qa_pipeline.py` prints `- source: accession {accession_number}` for every figure, and
+`accession_number` is the filing the row is *about*: one per company-year, always. The
+views cannot do better - `v_financials_wide` and `v_ratios` expose only that column, and
+`v_growth` exposes no accession at all, just `same_concept`. `financial_facts` has
+`source_accn`, `source_filed`, `concept_used` and `tag_conflict`, and the quant branch
+selects `restated, derived, note, accession_number` - dropping the provenance one line
+before it is needed.
+
+For the 80 restated facts the cited filing contains a *different* number. For the 11
+null-as-reported facts it did not TAG the figure - which is absence for META 2021 (no
+long-term debt existed) but not for AMZN capex 2017, where the figure is printed in the
+filing under an unmapped concept. A citation check should therefore say "the cited filing
+did not report this figure under the concept behind the value", not "does not contain it". So a citation-validity check for numbers - cited accession must
+actually contain the figure - is an eval result with teeth rather than a formality, and it
+is a string operation needing no labels and no key. Decision: carry `source_accn` and
+`source_filed` through the quant branch and cite them, keeping `accession_number` labelled
+as the subject filing; for the ratio and growth paths, join back to `financial_facts` for
+the components instead of attaching one accession to two inputs. **Not yet applied.**
+
+## Step 17 - The per-share basis question (2026-10-27)
+
+### I-27 - `split_factor > 1` is an exact test for "this number was printed nowhere"
+
+Every per-share and share-count fact whose `value` differs from its `value_as_reported`
+was checked against the cached `companyfacts` pool for its company: for the fact's own
+`concept_used` and `period_end`, does **any** 10-K ever filed report `value`? 53 facts
+differ; the answer splits with no exceptions either way:
+
+| `split_factor` | facts | `value` found in a filing |
+|---|---|---|
+| `> 1` | 34 | **none** |
+| `= 1` | 19 | **all 19**, with accession and filing date |
+
+The reason is D-18's design, not a defect. When `split_factor = 1` the stored `value` is a
+verbatim reprint lifted from the newest filing that carried the period - AMZN's 2021
+diluted share count, 10,296,000,000, is printed twice in `0001018724-23-000004`
+(2023-02-03). When `split_factor > 1` the stored `value` is *our own arithmetic*,
+`source value / split_factor`, applied because a split landed after the source filing. The
+quotient is a basis no filing has ever been written on: NVDA calendar 2020 diluted EPS is
+6.90 in its own 10-K, 1.73 in the FY2023 10-K after the 4:1, and 0.173 only in this
+database after the 10:1 is applied on top.
+
+So the column that looks like bookkeeping is the citability flag. `restated` is not (I-26),
+and `derived` is about identities, not splits.
+
+### D-45 - Per-share gold is the current-basis `value`; the citation carries the split
+
+Three of the 150 questions touch per-share data, so this costs one cell and a rule:
+
+| id | question | `expected_value` now | as-reported | `split_factor` | citable? |
+|---|---|---|---|---|---|
+| B10 | NVIDIA diluted EPS 2020 | 0.173 | **6.90** | 10 | **no** |
+| B11 | Amazon diluted shares 2021 | 10,296,000,000 | 515,000,000 | 1 | yes, `0001018724-23-000004` |
+| C5 | Google diluted share count 2019 | *(unsupported)* | - | - | correctly unsupported |
+
+C5 needs no change and is now independently confirmed: undimensioned
+`WeightedAverageNumberOfDilutedSharesOutstanding` first appears in Alphabet's FY2024 10-K
+and covers 2022 onward (O-22), so 2019 is absent from the corpus, not merely unretrieved.
+
+B11 needs no change either - its gold is a figure a filing prints, even though it is the
+adjusted one. Only **B10** is actually broken, and it is broken in the way the eval is
+least able to see: a grader scoring 0.173 correct is scoring a number that cannot be
+cited, while D-40's citation check would mark the same answer unsupported. The eval would
+contradict itself on one row.
+
+Decision (user, 2026-10-27): `expected_value` stays the current-basis `value`. A question
+asked today about NVIDIA's 2020 EPS should be answered on the basis a reader holds today,
+and the database is built that way throughout - D-17 takes the latest figure for every
+metric, not per-share ones only. B10 keeps **0.173**, B11 keeps 10,296,000,000, and the
+as-reported figure goes into `expected_value_alt` with `expected_basis = as_reported`, the
+reverse of the columns' first draft.
+
+What this changes is the citation, not the value. The rule "cite the accession that holds
+the number" works for the 19 reprints and is impossible for the 34 split-adjusted facts
+(I-27): `source_accn` reports `value * split_factor`, so citing it bare would be a citation
+that fails its own check. Those facts need a two-part citation, the same shape `derived`
+facts need - a figure assembled from a document rather than copied out of one:
+
+> NVIDIA diluted EPS, calendar 2020: **0.173**. Reported as 1.73 in the FY2023 10-K
+> (`0001045810-23-000017`, filed 2023-02-24), adjusted here for the 10:1 split of June
+> 2024. The filing for the year itself (`0001045810-21-000010`) reports 6.90.
+
+So D-44's SELECT needs `split_factor` alongside `source_accn` and `source_filed`, and the
+citation check must treat `value * split_factor` as the string to look for whenever
+`split_factor != 1`. Without that, B10 fails a check that is wrong rather than catching
+anything.
+
+Two properties of `value` that hold up under test and make this safe. `split_factor` never
+disagrees between `eps_diluted` and `diluted_shares` within a company-year (90 pairs, zero
+disagreements), because it is keyed on `source_filed` and both come from the same pool; and
+`eps_diluted * diluted_shares` lands within 2% of `net_income` for 84 of those 90. The six
+that do not are AVGO's preferred dividends and AMD's 2017 two-decimal loss, not split
+artifacts. One caveat worth stating in an answer: dividing a figure printed to two decimals
+by 40 yields 0.06425, four decimals of apparent precision over a true granularity of
++/-0.000125. The basis is right; the digits past the third are an artifact of the division.
+
+GOOGL 2016 and 2017 EPS now need no fallback: `value` is 1.3925 and 0.90 and is the gold,
+while the missing `value_as_reported` (O-22) only empties `expected_value_alt`. Their
+citation is the two-part kind above, and the "filing for the year itself" clause has to be
+dropped for them - those filings tagged nothing. **Not yet applied to the workbook** - it is
+open in Excel, and `expected_value` is generated data the generator should write, not a
+hand edit (I-20).
+
+### D-46 - One figure, several citations (D-44 applied)
+
+The quant branch now selects `value_as_reported`, `split_factor`, `source_accn`,
+`source_filed`, `concept_as_reported`, `concept_used` and `tag_conflict`, and every figure
+carries a `citations` list instead of one accession. Six roles, each either naming a filing
+and the figure THAT filing prints, or saying plainly that no filing prints it:
+
+| role | when | carries |
+|---|---|---|
+| `subject` | always | the filing for the year, and its own `value_as_reported` |
+| `source` | `source_accn != accession_number` | the filing the value came from, its figure, its date |
+| `split` | `split_factor != 1` | no accession: the conversion, and that no filing prints this |
+| `component` | view metrics, and `derived` facts with public operands | each input, its value, its filing |
+| `formula` | `derived` with `_`-prefixed operands | the expression; those operands are not kept as metrics |
+| `operand` | `derived`, from `component_accns` | each operand's own filing and date (D-47) |
+| `revision` | subject = source, figures differ, no split | that the recomputation's provenance is incomplete (O-23) |
+
+Swept all 24 metrics over 2016-2025: 2,256 figures, every one with at least one citation,
+every citation except `split` carrying an accession. The patterns that occur:
+
+```
+ 1386  subject                                    (lifted straight from its own filing)
+  508  subject + component + component            (a two-input ratio)
+  132  subject + source                           (restated)
+   96  subject + component x3                     (fcf_margin)
+   77  subject + formula + operand + operand      (derived from internal operands)
+   22  subject + source + split                   (restated AND split-adjusted)
+   14  subject + split                            (split-adjusted, same filing)
+   10  subject + component                        (a ratio with one input missing)
+    9  subject + source + formula + operand x2
+    2  subject + source + component + component
+```
+
+What the LLM now receives for B10, where one figure needs three citations:
+
+```
+[N1] NVDA eps_diluted, calendar 2020 (fiscal 2021): $0.173
+       - subject: accession 0001045810-21-000010 reports $6.90 (the filing for this year)
+       - source: accession 0001045810-23-000017, filed 2023-02-24 reports $1.73
+       - split: no filing reports $0.173 (converted by 10:1 for a stock split after
+         2023-02-24; no filing prints this figure)
+```
+
+Two smaller fixes rode along. `fmt` printed per-share values to two decimals, which turned
+0.173 into `$0.17` - a split-adjusted figure needs a third decimal to exist at all, so
+values below 1 now get three. And the ratio branch's `subject` citation used to claim the
+filing "did not report this figure", which is true but misleading for a number that is
+computed by construction; it now says so.
+
+### D-47 - A derived fact names every operand's filing (O-23 closed)
+
+`path_b_financials.py` builds a derived value from the latest figure for each operand but
+stamps the row with the FIRST operand's accession ("Provenance is taken from the first
+operand", line 507). When a later operand moves, the total changes while the citation keeps
+pointing at the original filing - so `accession_number` and `source_accn` are equal and the
+two figures still differ, with nothing in the row explaining it. Four facts: AMD and ORCL
+`liabilities` 2016, GOOGL `sga` 2017 and 2018.
+
+The 14 non-derived rows in the same shape are not a defect - they are split-adjusted share
+counts whose subject filing is also the source, which the `split` citation already covers.
+
+Fixed, and the fix is two changes in `derive_metric`. Provenance now follows the operand
+whose source filing is NEWEST rather than the first one, because the newest operand is what
+moved the sum. And a new column, `component_accns`, records every operand with its own
+filing and date - `_sales_marketing=0001652044-19-000004@2019-02-05;
+_g_and_a=0001652044-21-000010@2021-02-03` - because a derived figure is only as citable as
+its least citable input. `qa_pipeline.py` reads it and emits one `operand` citation per
+input; operand lists come from `concept_used`, not `concept_as_reported`, which is null
+exactly when the filing did not report the total - the case that needs the operands most.
+
+Path B and `load_sql.py` re-ran from the caches. 1,680 rows as before, no value changed:
+`value`, `value_as_reported`, `restated`, `derived`, `split_factor` and `concept_used` are
+identical row for row. Six derived rows changed `source_accn` and `source_filed` - the four
+above plus AMD and ORCL `liabilities` 2017, where the first operand was not the newest but
+the two figures happened to agree. All three ground-truth levels still pass (3,067/3,067 at
+level 1, 621/621 visible in the filing text at level 2, 10/10 hand-checked at level 3), and
+no fact now has `accession_number = source_accn` with differing figures.
+
+The `revision` role stays in the pipeline as a guard. It fires on nothing today; if a
+future change reintroduces a figure whose movement is unrecorded, it will say so instead of
+printing one accession against two numbers.
+
+A side effect worth having: `visible_text` now reads the raw HTML Path A already caches
+under `data/cache/filings` instead of re-fetching, so Path B re-runs completely offline.
+That was the only network call left in the script once `companyfacts` and the 51 XBRL
+instances were cached.
+
+### D-48 - `restated_in`: the first filing to carry the value, beside the newest
+
+`source_accn` answers "where does this figure stand today" - the newest 10-K reporting it.
+That is the right anchor for `value` (D-17), and it is verified: for all 1,511 plain tagged
+facts the cited filing does report the stored figure (1,496 standard tags checked against
+`companyfacts`, 15 extension tags against the cached XBRL instances; the 169 that cannot
+are the derived sums, the split-adjusted and the never-tagged, each already carrying its
+own citation role). But it does not answer "where did this figure enter the record", and
+those are different filings whenever a later 10-K reprints a restated comparative unchanged.
+
+`restated_in` / `restated_in_filed` is the FIRST filing in the pool carrying the headline
+value. Not "the filing that restated it": a figure can be restated twice, and then that
+phrase names a figure already superseded. Exactly one fact in the corpus is:
+
+```
+AMZN 2016 cash_from_ops
+  2017-02-10  0001018724-17-000011   16,443,000,000   as first filed
+  2018-02-02  0001018724-18-000005   17,272,000,000   restated
+  2019-02-01  0001018724-19-000004   17,203,000,000   restated AGAIN - what we store
+```
+
+Citing the filing that first *changed* the number would cite 17,272, which Amazon itself
+superseded a year later. "First filing carrying the value we store" gives 2019-02-01, and
+is unambiguous for all 1,554 tagged facts.
+
+How the three provenance columns divide the tagged rows:
+
+| | rows |
+|---|---|
+| `restated_in` = `source_accn` - nothing reprinted it | 1,445 |
+| `restated_in` = `accession_number` - it is the year's own filing | 70 |
+| distinct from both - the pipeline emits an `entered` citation | 39 |
+
+Derived rows get no `restated_in`: a computed total appears in no filing, so there is no
+first filing to carry it, and `component_accns` already names each operand's (O-23/D-47).
+That absence arrives as a float `NaN`, which is **truthy** - the first version of the
+citation guard tested `if entered` and emitted 126 `entered` citations whose accession was
+the string "nan". Caught by widening the sweep's own check from "is the accession empty" to
+"is it a real accession string"; a check that only tests for emptiness will pass a NaN
+every time.
+
+What NVIDIA's calendar-2020 EPS now reads as, with all three bases traceable:
+
+```
+[N1] NVDA eps_diluted, calendar 2020 (fiscal 2021): $0.173
+       - subject: accession 0001045810-21-000010 reports $6.90 (the filing for this year)
+       - source: accession 0001045810-23-000017, filed 2023-02-24 reports $1.73
+                 (the most recent filing carrying this value)
+       - entered: accession 0001045810-22-000036, filed 2022-03-18 reports $1.73
+                 (the first filing to carry this value)
+       - split: no filing reports $0.173 (converted by 10:1 for a stock split after
+                2023-02-24; no filing prints this figure)
+```
+
+Path B and `load_sql.py` re-ran from the caches: 1,680 rows, every value identical, all
+three ground-truth levels passing (3,067/3,067, 621/621, 10/10). The sweep over 24 metrics
+and 2,256 figures reports no citation without a real accession.
+
+A measurement correction worth keeping, because it would mislead anyone repeating it. A
+first pass at counting restatements found 15 figures changed twice; it was wrong. The
+fact pool a 10-K files includes Q4 figures sharing the fiscal year's end date, so
+`end == period_end` alone mixes quarterly and annual facts - AMD's 2017 net income looks
+like 61 -> -19 -> -33 when the annual series is 43 -> -33 -> -33. Filtering durations to
+300-400 days, as `tag_facts` already does, gives 1,242 unchanged / 62 changed once /
+1 changed twice.

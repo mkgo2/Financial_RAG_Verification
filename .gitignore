@@ -9,6 +9,10 @@ data/sections/
 data/chunks.csv
 # vector store, from path_a_embed.py (a DB file: see NOTES I-15)
 data/chroma/
+# and the quarantined copies of a bad build - 200MB of index, never a source
+data/chroma.*/
+# cached LLM replies, from qa_pipeline.py - regenerable, and it holds API output
+data/llm_cache.sqlite
 *.db
 
 __pycache__/

@@ -1,0 +1,558 @@
+# -*- coding: utf-8 -*-
+"""label_helper.py
+
+SEC EDGAR ingestion pipeline - Capstone
+Labelling aid for eval/evaluation_set.xlsx (closes the mechanical half of NOTES O-18).
+
+Reads  : eval/evaluation_set.xlsx     the question set (build_eval_set.py)
+         data/sections_index.csv      one row per filing x section, with accession + file
+         data/sections/*.txt          the section text that labels are read from
+         data/chunks.csv              only for check, to derive chunk-level gold
+Writes : reports/label_filings.csv    resolved accession numbers per question (paste-ready)
+         reports/label_audit.csv      one row per question: does the topic appear at all
+         reports/label_packs/<id>.md  a reading pack per question (pack)
+         reports/label_spans.csv      check: pasted gold_quote -> character span + chunks
+
+It does NOT write answers. gold_quote and gold_answer stay yours: this only decides which
+filings a question can be answered from and puts the candidate paragraphs in front of you.
+
+Labelling independence (EVALUATION_PLAN Phase 1): candidates here are found by LEXICAL
+term matching over the section text, never by the dense retriever under test, so the
+labels do not inherit the embedding model's blind spots. The caveat to state in the
+write-up: a lexical aid shares a blind spot with a BM25 retriever, so Phase 4's hybrid
+comparison is the one result this tooling could flatter. Paragraphs are shown with their
+neighbours and the whole section is one command away, so a quote can always be found by
+reading rather than by matching.
+
+Usage (from anywhere):
+    python scripts/label_helper.py audit                 # which questions have textual support
+    python scripts/label_helper.py filings               # accession numbers for every question
+    python scripts/label_helper.py show L6               # candidate paragraphs for one question
+    python scripts/label_helper.py show L6 --terms openai,partnership --top 15
+    python scripts/label_helper.py pack                  # reading packs for all 80 answerable
+    python scripts/label_helper.py pack L1 L5 H14         # ... or just these
+    python scripts/label_helper.py dump L6               # the full section text, to read
+    python scripts/label_helper.py check                 # verify pasted quotes -> spans
+"""
+
+"""## 0. Imports"""
+
+import os
+import re
+import sys
+import argparse
+
+import pandas as pd
+
+"""## 1. Config"""
+
+IN_COLAB = False
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    ROOT, IN_COLAB = "/content/drive/MyDrive/capstone", True
+except ImportError:                       # not in Colab: repo root is this script's parent
+    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if "__file__" in globals() else os.getcwd())
+
+DATA_DIR     = os.path.join(ROOT, "data")
+EVAL_DIR     = os.path.join(ROOT, "eval")
+REPORTS_DIR  = os.path.join(ROOT, "reports")
+SECTIONS_DIR = os.path.join(DATA_DIR, "sections")
+SECTIONS_CSV = os.path.join(DATA_DIR, "sections_index.csv")
+CHUNKS_CSV   = os.path.join(DATA_DIR, "chunks.csv")
+EVAL_XLSX    = os.path.join(EVAL_DIR, "evaluation_set.xlsx")
+PACK_DIR     = os.path.join(REPORTS_DIR, "label_packs")
+
+SHEETS = ("quant", "qualitative", "hybrid")
+
+# A gold quote is a passage someone can read, so candidates are scored at paragraph level
+# and anything outside this band is a heading or a page of boilerplate, not a quote.
+MIN_WORDS, MAX_WORDS = 15, 260
+WINDOW_WORDS = 110      # a long risk factor is cut into windows of about this many words
+TOP_DEFAULT = 8
+
+"""## 2. Query terms
+
+The question text is the query. Stopwords and the company's own name go out (the whole
+file is that company, so the name separates nothing), and a small map adds the vocabulary
+a filing uses for a topic the question names in plainer words - "foundry" for TSMC,
+"export" for the licence language. Override with --terms whenever the map is wrong: it is
+a convenience, not a claim about the corpus.
+"""
+
+STOP = set("""a an and are as at be by did do does for from had has have how in into is it its
+of on or that the their there these this those to was were what when where which who why will
+with about say says said describe describes description give gave given tell us our we
+company companies filing filings annual report reports item items year years percentage
+much many more most consistent reported value change changed compare compared each both"""
+           .split())
+
+COMPANY_WORDS = set("""nvidia nvda amd advanced micro devices broadcom avgo micron mu microsoft
+msft alphabet google googl meta facebook palantir pltr amazon amzn oracle orcl""".split())
+
+SYNONYMS = {
+    "supply":        ["supply chain", "foundry", "capacity", "wafer", "substrate", "lead time"],
+    "foundries":     ["foundry", "TSMC", "third-party", "wafer", "subcontract"],
+    "foundry":       ["foundry", "TSMC", "wafer", "subcontract"],
+    "export":        ["export control", "license", "licence", "China", "Bureau of Industry"],
+    "china":         ["China", "export", "license", "Hong Kong"],
+    "competition":   ["compete", "competitors", "competitive"],
+    "competitors":   ["compete", "competition", "competitive"],
+    "cloud":         ["cloud", "OCI", "Azure", "AWS", "infrastructure"],
+    "cybersecurity": ["cyber", "security incident", "breach", "intrusion", "ransomware"],
+    "pricing":       ["price", "pricing", "average selling price", "oversupply", "cyclical"],
+    "cycles":        ["cyclical", "cycle", "oversupply", "downturn", "demand"],
+    "regulatory":    ["regulation", "regulatory", "legislation", "law", "authorities"],
+    "european":      ["European Union", "Europe", "EU", "Digital Markets", "GDPR"],
+    "subsidies":     ["CHIPS Act", "grant", "subsidy", "incentive", "investment tax credit"],
+    "government":    ["government", "federal", "agencies", "public sector", "contract"],
+    "concentration": ["concentration", "largest customers", "significant portion", "five customers"],
+    "customer":      ["customer", "customers", "concentration"],
+    "capital":       ["capital expenditure", "capital expenditures", "purchases of property"],
+    "expenditure":   ["capital expenditure", "property and equipment", "data center"],
+    "capex":         ["capital expenditure", "property and equipment"],
+    "margin":        ["gross margin", "operating margin", "margin"],
+    "gross":         ["gross margin", "cost of revenue", "cost of sales"],
+    "operating":     ["operating income", "operating expenses", "operating margin"],
+    "revenue":       ["revenue", "net revenue", "net sales"],
+    "profitable":    ["profitability", "net income", "profitable"],
+    "stock-based":   ["stock-based compensation", "share-based"],
+    "compensation":  ["stock-based compensation", "share-based compensation"],
+    "acquisition":   ["acquisition", "acquire", "integration", "integrate"],
+    "integrating":   ["integration", "integrate", "acquisition"],
+    "vmware":        ["VMware"],
+    "openai":        ["OpenAI", "artificial intelligence", "partnership"],
+    "artificial":    ["artificial intelligence", "machine learning", "generative"],
+    "infrastructure": ["infrastructure", "data center", "data centre", "capacity"],
+    "data":          ["data center", "data centre"],
+    "centre":        ["data center", "data centre"],
+    "demand":        ["demand", "forecast", "order", "backlog"],
+    "inventory":     ["inventory", "inventories", "purchase commitment"],
+    "advertising":   ["advertising", "advertisers", "ad revenue"],
+    "employees":     ["employees", "headcount", "personnel"],
+    "restructuring": ["restructuring", "severance", "workforce reduction"],
+    "tax":           ["income tax", "effective tax rate", "provision for income taxes"],
+    "rnd":           ["research and development"],
+    "research":      ["research and development"],
+}
+
+
+def query_terms(question, metric=None):
+    """Content words of the question, plus the filing's vocabulary for the topics it names."""
+    words = re.findall(r"[a-z0-9\-]+", question.lower())
+    terms, seen = [], set()
+
+    def add(t):
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            terms.append(t)
+
+    for w in words:
+        if w in STOP or w in COMPANY_WORDS or len(w) < 3 or w.isdigit():
+            continue
+        add(w)
+        for syn in SYNONYMS.get(w, []):
+            add(syn)
+    if isinstance(metric, str) and metric.strip():
+        for syn in SYNONYMS.get(metric.split("_")[0], [metric.replace("_", " ")]):
+            add(syn)
+    return terms
+
+
+"""## 3. Loading"""
+
+def load_questions():
+    out = []
+    for sheet in SHEETS:
+        d = pd.read_excel(EVAL_XLSX, sheet)
+        d["sheet"] = sheet
+        out.append(d)
+    q = pd.concat(out, ignore_index=True)
+    q["question_id"] = q["question_id"].astype(str).str.strip()
+    return q
+
+
+def load_sections():
+    s = pd.read_csv(SECTIONS_CSV)
+    s["calendar_year"] = s["calendar_year"].astype(int)
+    return s
+
+
+def section_text(row):
+    with open(os.path.join(SECTIONS_DIR, row["file"]), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def resolve_filings(q_row, sections):
+    """Which filing x section can answer this question. Deterministic: ticker, calendar-year
+    range, section. An empty result is a finding, not an error - that is what an
+    out-of-corpus question looks like, and it confirms the unsupported label."""
+    tick = str(q_row.get("expected_tickers", "") or "").strip()
+    if not tick or tick.lower() == "nan":
+        return sections.iloc[0:0]
+    hits = sections[sections["ticker"].isin([t.strip().upper() for t in re.split(r"[;,]", tick)])]
+
+    y0, y1 = q_row.get("expected_start_year"), q_row.get("expected_end_year")
+    if pd.notna(y0) and pd.notna(y1):
+        hits = hits[(hits["calendar_year"] >= int(y0)) & (hits["calendar_year"] <= int(y1))]
+
+    sec = str(q_row.get("expected_section", "") or "").strip().lower()
+    if sec in ("risk_factors", "mda"):
+        hits = hits[hits["section"] == sec]
+    return hits.sort_values(["ticker", "calendar_year", "section"])
+
+
+"""## 4. Candidate paragraphs
+
+Paragraph offsets are tracked while splitting, so every candidate already carries the
+character span the span converter would compute - a quote pasted straight from a candidate
+needs no searching at all.
+"""
+
+def paragraphs(text):
+    # A single newline separates paragraphs in these files; blank lines are rare. I-19 hit
+    # the same thing from the other side.
+    out, pos = [], 0
+    for m in re.finditer(r"\n[ \t ]*", text):
+        out.append((pos, text[pos:m.start()]))
+        pos = m.end()
+    out.append((pos, text[pos:]))
+    return [(start, p) for start, p in out if p.strip()]
+
+
+def quotable_units(text):
+    """Paragraphs, except that the recent filings put a whole risk factor - 500 to 1,000
+    words - in one paragraph, and nobody pastes that as a gold quote. Long paragraphs are
+    therefore cut into sentence windows, which keeps every unit something a person would
+    actually quote while the character offsets stay exact."""
+    units = []
+    for start, para in paragraphs(text):
+        if len(para.split()) <= MAX_WORDS:
+            units.append((start, para))
+            continue
+        sents = [(start + m.start(), m.group()) for m in
+                 re.finditer(r"[^.!?]+(?:[.!?]+|$)", para) if m.group().strip()]
+        i = 0
+        while i < len(sents):
+            win_start, buf, words = sents[i][0], [], 0
+            while i < len(sents) and words < WINDOW_WORDS:
+                buf.append(sents[i][1])
+                words += len(sents[i][1].split())
+                i += 1
+            units.append((win_start, "".join(buf)))
+    return units
+
+
+def normalise(text):
+    """Lowercase, runs of whitespace collapsed to one space, plus the position in the ORIGINAL
+    text of every character kept - which is what turns a found quote into an exact span."""
+    out, index, prev_space = [], [], False
+    for i, ch in enumerate(text):
+        if ch.isspace():
+            if prev_space:
+                continue
+            out.append(" ")
+            prev_space = True
+        else:
+            out.append(ch.lower())
+            prev_space = False
+        index.append(i)
+    return "".join(out), index
+
+
+def score_paragraph(para, terms):
+    low = para.lower()
+    distinct = sum(1 for t in terms if t.lower() in low)
+    total = sum(low.count(t.lower()) for t in terms)
+    return distinct, total
+
+
+def candidates(q_row, sections, terms, top=TOP_DEFAULT, min_distinct=None):
+    """Two distinct terms in one passage by default; if nothing clears that bar the search
+    is retried at one, because an empty candidate list should mean "go and read the
+    section", not "the aid gave up quietly"."""
+    if min_distinct is None:
+        c = candidates(q_row, sections, terms, top, min_distinct=min(2, len(terms)))
+        return c if len(c) else candidates(q_row, sections, terms, top, min_distinct=1)
+    rows = []
+    for _, f in resolve_filings(q_row, sections).iterrows():
+        text = section_text(f)
+        for start, para in quotable_units(text):
+            n = len(para.split())
+            if n < MIN_WORDS or n > MAX_WORDS:
+                continue
+            distinct, total = score_paragraph(para, terms)
+            if distinct < min_distinct:
+                continue
+            rows.append(dict(ticker=f["ticker"], calendar_year=f["calendar_year"],
+                             fiscal_year=f["fiscal_year"], section=f["section"],
+                             accession_number=f["accession_number"], file=f["file"],
+                             doc_url=f["doc_url"], char_start=start,
+                             char_end=start + len(para), words=n,
+                             distinct=distinct, hits=total, text=para.strip()))
+    if not rows:
+        return pd.DataFrame(columns=["distinct", "hits", "text"])
+    c = pd.DataFrame(rows).sort_values(["distinct", "hits"], ascending=False)
+    # A question with no year resolves to ten filings, and the eight best-scoring passages
+    # can all come from one of them - which is O-19's problem showing up in the labelling
+    # aid. Two per filing keeps every year in view, so gold covers the filings the question
+    # actually spans.
+    if len(set(c["file"])) > 3:
+        c = c.groupby("file", sort=False).head(2).sort_values(["distinct", "hits"],
+                                                              ascending=False)
+    return c.head(top).reset_index(drop=True)
+
+
+"""## 5. Commands"""
+
+def answerable(q):
+    return q[q["expected_route"].astype(str).str.lower() != "unsupported"]
+
+
+def needs_quote(r):
+    """A hybrid row whose expected_section is "any" is a lookup or an arithmetic question:
+    its evidence is a SQL row, citable since D-39, and the only narrative it could quote is
+    the income statement - Item 8, which is not in the index at all. Those rows need no
+    gold_quote; the "why" rows (section mda / risk_factors) are the ones to label."""
+    return (str(r["expected_route"]).lower() == "qualitative"
+            or str(r.get("expected_section", "")).lower() in ("mda", "risk_factors"))
+
+
+def cmd_filings(q, sections, args):
+    """Accession numbers per question, paste-ready for expected_filings."""
+    rows = []
+    for _, r in q.iterrows():
+        f = resolve_filings(r, sections)
+        accs = sorted(set(f["accession_number"]))
+        rows.append(dict(question_id=r["question_id"], sheet=r["sheet"],
+                         expected_route=r["expected_route"],
+                         question=r["question"],
+                         n_filings=len(accs),
+                         expected_filings="; ".join(accs),
+                         section_files="; ".join(sorted(f["file"]))))
+    out = pd.DataFrame(rows)
+    path = os.path.join(REPORTS_DIR, "label_filings.csv")
+    out.to_csv(path, index=False, encoding="utf-8")
+    print(out[["question_id", "expected_route", "n_filings"]].to_string(index=False))
+    print("\n-> " + path)
+    needs_text = out.expected_route.isin(["qualitative", "hybrid"])
+    empty = out[(out.n_filings == 0) & needs_text]
+    if len(empty):
+        print("\nANSWERABLE QUESTIONS WITH NO FILING - check the question, not the data:")
+        print(empty[["question_id", "question"]].to_string(index=False))
+
+
+def cmd_audit(q, sections, args):
+    """Does the topic appear in the filings at all? A question whose terms never co-occur
+    was drafted on an assumption about the text (O-18) and should be fixed before labelling."""
+    rows = []
+    for _, r in answerable(q).iterrows():
+        if str(r["expected_route"]).lower() not in ("qualitative", "hybrid"):
+            continue   # a quantitative answer is a number from SQL: no quote to find
+        terms = query_terms(r["question"], r.get("expected_metric"))
+        f = resolve_filings(r, sections)
+        c = candidates(r, sections, terms, top=200)
+        best = int(c["distinct"].max()) if len(c) else 0
+        rows.append(dict(question_id=r["question_id"], sheet=r["sheet"],
+                         needs_quote=needs_quote(r),
+                         n_filings=len(f), n_candidates=len(c),
+                         best_distinct=best, n_terms=len(terms),
+                         verdict=("NO TEXTUAL SUPPORT" if len(c) == 0 else
+                                  "thin" if len(c) < 3 else "ok"),
+                         question=r["question"], terms="; ".join(terms)))
+    out = pd.DataFrame(rows).sort_values(["needs_quote", "n_candidates", "question_id"])
+    path = os.path.join(REPORTS_DIR, "label_audit.csv")
+    out.to_csv(path, index=False, encoding="utf-8")
+    quote = out[out.needs_quote]
+    print(quote[["question_id", "sheet", "n_filings", "n_candidates",
+                 "best_distinct", "verdict", "question"]].to_string(index=False))
+    print("\n-> " + path)
+    print("\nquestions needing a gold_quote: %d of %d answerable; SQL-only: %d"
+          % (len(quote), len(out), (~out.needs_quote).sum()))
+    print(quote["verdict"].value_counts().to_string())
+
+
+def _print_candidates(r, c, terms):
+    print("=" * 100)
+    print(r["question_id"] + "  [" + r["sheet"] + "/" + str(r["expected_route"]) + "]  "
+          + r["question"])
+    print("test   : " + str(r.get("test")))
+    print("terms  : " + ", ".join(terms))
+    print("=" * 100)
+    if not len(c):
+        print("no candidate paragraph - read the whole section: "
+              "python scripts/label_helper.py dump " + r["question_id"])
+        return
+    for i, row in c.iterrows():
+        print("\n--- [%d] %s CY%s (FY%s) %s chars %d-%d terms=%d hits=%d"
+              % (i + 1, row["ticker"], row["calendar_year"], row["fiscal_year"],
+                 row["section"], row["char_start"], row["char_end"],
+                 row["distinct"], row["hits"]))
+        print("    accession " + row["accession_number"] + "   file " + row["file"])
+        print(row["text"])
+
+
+def cmd_show(q, sections, args):
+    for qid in args.ids:
+        r = q[q["question_id"] == qid]
+        if not len(r):
+            print("unknown question_id " + qid)
+            continue
+        r = r.iloc[0]
+        terms = ([t.strip() for t in args.terms.split(",") if t.strip()] if args.terms
+                 else query_terms(r["question"], r.get("expected_metric")))
+        _print_candidates(r, candidates(r, sections, terms, args.top), terms)
+
+
+def cmd_pack(q, sections, args):
+    """One markdown reading pack per question: the question, the filings it resolves to,
+    and the candidate paragraphs with their spans. Read the pack, paste a quote."""
+    os.makedirs(PACK_DIR, exist_ok=True)
+    sel = answerable(q)
+    sel = sel[sel.apply(needs_quote, axis=1)]   # the rows a quote even exists for
+    if args.ids:
+        sel = q[q["question_id"].isin(args.ids)]
+    written = []
+    for _, r in sel.iterrows():
+        terms = query_terms(r["question"], r.get("expected_metric"))
+        f = resolve_filings(r, sections)
+        c = candidates(r, sections, terms, args.top)
+        lines = ["# " + r["question_id"] + " - " + r["question"], "",
+                 "- sheet: `%s`  route: `%s`  section: `%s`"
+                 % (r["sheet"], r["expected_route"], r.get("expected_section")),
+                 "- tests: " + str(r.get("test")),
+                 "- metric: `%s`  computation: `%s`  expected_value: `%s`"
+                 % (r.get("expected_metric"), r.get("expected_computation"),
+                    r.get("expected_value")),
+                 "- terms searched: " + ", ".join(terms), "",
+                 "## expected_filings (paste this)", "",
+                 "```", "; ".join(sorted(set(f["accession_number"]))), "```", "",
+                 "| filing | section | chars | url |", "|---|---|---|---|"]
+        for _, ff in f.iterrows():
+            lines.append("| %s CY%s (FY%s) %s | %s | %s | [filing](%s) |"
+                         % (ff["ticker"], ff["calendar_year"], ff["fiscal_year"],
+                            ff["accession_number"], ff["section"], ff["chars"],
+                            ff["doc_url"]))
+        lines += ["", "## candidate passages (%d)" % len(c), ""]
+        if not len(c):
+            lines.append("**None.** The question's terms never co-occur in these filings - "
+                         "re-read the question before labelling it.")
+        for i, row in c.iterrows():
+            lines += ["### [%d] %s CY%s %s  chars %d-%d  (terms %d, hits %d)"
+                      % (i + 1, row["ticker"], row["calendar_year"], row["section"],
+                         row["char_start"], row["char_end"], row["distinct"], row["hits"]),
+                      "", "`" + row["accession_number"] + "`", "",
+                      "> " + row["text"].replace("\n", "\n> "), ""]
+        lines += ["## gold_quote", "", "<!-- paste the passage here -->", "",
+                  "## gold_answer", "", "<!-- your one paragraph here -->", ""]
+        path = os.path.join(PACK_DIR, r["question_id"] + ".md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        written.append(path)
+    print("%d packs -> %s" % (len(written), PACK_DIR))
+
+
+def cmd_dump(q, sections, args):
+    """The whole section text for a question's filings, for reading rather than matching."""
+    os.makedirs(PACK_DIR, exist_ok=True)
+    for qid in args.ids:
+        r = q[q["question_id"] == qid]
+        if not len(r):
+            print("unknown question_id " + qid)
+            continue
+        r = r.iloc[0]
+        f = resolve_filings(r, sections)
+        parts = ["# " + qid + " - " + r["question"], ""]
+        for _, ff in f.iterrows():
+            parts += ["\n\n" + "=" * 90 + "\n## %s CY%s (FY%s) %s %s\n%s\n"
+                      % (ff["ticker"], ff["calendar_year"], ff["fiscal_year"],
+                         ff["section"], ff["accession_number"], ff["doc_url"])
+                      + "=" * 90 + "\n", section_text(ff)]
+        path = os.path.join(PACK_DIR, qid + "_full.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(parts))
+        print("%s: %d sections -> %s" % (qid, len(f), path))
+
+
+def cmd_check(q, sections, args):
+    """Pasted gold_quote -> character span -> chunk-level gold (EVALUATION_PLAN Phase 1).
+    Whitespace-normalised exact search; a quote that cannot be found is FLAGGED, never
+    silently dropped."""
+    chunks = pd.read_csv(CHUNKS_CSV) if os.path.exists(CHUNKS_CSV) else None
+    rows = []
+    for _, r in q.iterrows():
+        raw = str(r.get("gold_quote", "") or "").strip()
+        if not raw or raw.lower() == "nan":
+            continue
+        f = resolve_filings(r, sections)
+        for qi, quote in enumerate(p.strip() for p in raw.split("||") if p.strip()):
+            found, start, end = None, None, None
+            needle = normalise(quote)[0]
+            for _, ff in f.iterrows():
+                text = section_text(ff)
+                flat, index = normalise(text)
+                i = flat.find(needle)
+                if i < 0:
+                    continue
+                # index maps every normalised position back to its raw one, so the span is
+                # exact: a quote pasted from Excel, where the line breaks are gone, still
+                # lands on the right characters of the section file.
+                start, end = index[i], index[i + len(needle) - 1] + 1
+                found = dict(accession_number=ff["accession_number"], section=ff["section"],
+                             file=ff["file"], char_start=start, char_end=end)
+                break
+            rec = dict(question_id=r["question_id"], quote_index=qi,
+                       status="found" if found else "NOT FOUND",
+                       quote=quote[:80])
+            rec.update(found or {})
+            if found and chunks is not None:
+                span = end - start
+                cc = chunks[(chunks["accession_number"] == found["accession_number"]) &
+                            (chunks["section"] == found["section"])]
+                gold = []
+                for _, ch in cc.iterrows():
+                    ov = min(end, ch["char_end"]) - max(start, ch["char_start"])
+                    if ov <= 0:
+                        continue
+                    if ov >= 0.5 * span or ov >= 0.2 * (ch["char_end"] - ch["char_start"]):
+                        gold.append(ch["chunk_id"])
+                rec["gold_chunk_ids"] = "; ".join(gold)
+                rec["n_gold_chunks"] = len(gold)
+            rows.append(rec)
+    if not rows:
+        print("no gold_quote values in the workbook yet - nothing to check.")
+        return
+    out = pd.DataFrame(rows)
+    path = os.path.join(REPORTS_DIR, "label_spans.csv")
+    out.to_csv(path, index=False, encoding="utf-8")
+    print(out.drop(columns=["quote"]).to_string(index=False))
+    print("\n-> " + path)
+    bad = out[out["status"] != "found"]
+    if len(bad):
+        print("\n%d quote(s) NOT FOUND - fix these before the harness runs:" % len(bad))
+        print(bad[["question_id", "quote_index", "quote"]].to_string(index=False))
+
+
+"""## 6. Entry point"""
+
+COMMANDS = dict(filings=cmd_filings, audit=cmd_audit, show=cmd_show,
+                pack=cmd_pack, dump=cmd_dump, check=cmd_check)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Labelling aid for eval/evaluation_set.xlsx")
+    ap.add_argument("command", choices=sorted(COMMANDS))
+    ap.add_argument("ids", nargs="*", help="question ids, e.g. L6 H14")
+    ap.add_argument("--terms", help="comma-separated search terms, overriding the derived ones")
+    ap.add_argument("--top", type=int, default=TOP_DEFAULT, help="candidates per question")
+    args = ap.parse_args(argv)
+
+    print("ROOT = " + ROOT)
+    q, sections = load_questions(), load_sections()
+    print("%d questions, %d filing x section rows\n" % (len(q), len(sections)))
+    COMMANDS[args.command](q, sections, args)
+
+
+if __name__ == "__main__":
+    main(None if len(sys.argv) > 1 else ["audit"])

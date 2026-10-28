@@ -31,6 +31,7 @@ Colab: runs top-to-bottom. GPU strongly recommended (Runtime -> Change runtime t
 
 """## 0. Imports"""
 
+import hashlib
 import json
 import os
 import re
@@ -63,11 +64,22 @@ COLLECTION = os.environ.get("CAPSTONE_COLLECTION",
 # "local"  - open weights, free, no key. Today's default so the pipeline can be built and
 #            evaluated end to end without an API.
 # "gemini" - swap in when a working key exists; only this constant changes.
-LLM_BACKEND = "local"
+LLM_BACKEND = os.environ.get("CAPSTONE_LLM_BACKEND", "local")
 LOCAL_LLM   = os.environ.get("CAPSTONE_LLM", "Qwen/Qwen3-4B-Instruct-2507")
 # ~8GB fp16, fits a Colab T4. CAPSTONE_LLM overrides it - a 0.5B model is enough
 # to test the plumbing on a CPU, far too weak to judge answer quality.
-GEMINI_LLM  = "gemini-3.7-flash"
+# Flash-Lite, not 3.8 Flash: 500 vs 20 requests/day on the free tier, and measured at
+# 1.2s vs 96s on a trivial prompt (I-24). Quality on real questions is for the labelled
+# set to judge, not this comment. CAPSTONE_GEMINI_LLM overrides it for a head-to-head.
+GEMINI_LLM  = os.environ.get("CAPSTONE_GEMINI_LLM", "gemini-3.5-flash-lite")
+# Both v1 and v1beta authenticate an AQ auth key (NOTES I-24, which supersedes I-21).
+# v1beta is the SDK's own default and the surface the 3.x docs are written against.
+GEMINI_API_VERSION = "v1beta"
+# Free-tier caps are PER MODEL and small (AI Studio dashboard, 2026-10-25): 3.5 Flash-Lite
+# 15 RPM / 500 RPD, 3.8 Flash 5 RPM / 20 RPD. At 2 calls per question, 150 questions is
+# ~300 calls - which 3.8 Flash cannot do in a day and Flash-Lite can do once. See I-24.
+GEMINI_RETRIES = 4     # on 429/503 only; a 400 is a bug, not a wait
+GEMINI_BACKOFF = 8.0   # seconds, doubling: 8, 16, 32, 64 - covers an RPM window
 MAX_NEW_TOKENS = 700
 
 TOP_K          = 6     # passages handed to synthesis
@@ -145,6 +157,17 @@ TICKERS = [r["ticker"] for r in conn.execute("SELECT ticker FROM companies ORDER
 METRICS = {r["metric"]: dict(r) for r in conn.execute("SELECT * FROM metrics")}
 FACT_METRICS = [m for m, r in METRICS.items() if r["source"] == "fact"]
 VIEW_METRICS = [m for m, r in METRICS.items() if r["source"] == "view"]
+
+# A view metric is arithmetic over fact metrics, and the `metrics` table already spells the
+# arithmetic out ("gross_profit / revenue"). Reading the components back from there means a
+# ratio can cite the filings its inputs came from instead of one accession standing in for
+# two (D-44). Fact metrics that are themselves derived name their operands the same way, in
+# `concept_used` ("derived: revenue - cost_of_revenue"), which is set whether or not the
+# filing reported the total itself.
+VIEW_PARTS = {m: [tok for tok in re.findall(r"[a-z_]+", r["description"])
+                  if tok in FACT_METRICS]
+              for m, r in METRICS.items() if r["source"] == "view"}
+
 print(f"{len(TICKERS)} companies | {len(METRICS)} metrics | "
       f"{collection.count():,} chunks | embedder {EMBED_MODEL}")
 
@@ -153,6 +176,45 @@ print(f"{len(TICKERS)} companies | {len(METRICS)} metrics | "
 Everything the pipeline asks of a model goes through `llm()`. Swapping backends is a
 constant, not a refactor, which is what makes the free-vs-paid comparison cheap to run.
 """
+
+# A reply is a pure function of (model, system, prompt) at temperature 0, so it can be
+# cached on disk. Three reasons this matters here, all of them quota: the ROUTER call
+# depends only on the question, so D-41's three retrieval variants ask it the same 150
+# times; a run killed by a daily cap resumes instead of restarting; and re-running the
+# eval after a scoring change costs nothing. CAPSTONE_NO_CACHE=1 bypasses it.
+CACHE_PATH = os.path.join(DATA_DIR, "llm_cache.sqlite")
+USE_CACHE  = os.environ.get("CAPSTONE_NO_CACHE", "0") != "1"
+
+_cache = sqlite3.connect(CACHE_PATH, check_same_thread=False)
+_cache.execute("CREATE TABLE IF NOT EXISTS replies ("
+               "key TEXT PRIMARY KEY, model TEXT, reply TEXT, created TEXT)")
+_cache.commit()
+
+
+def _cache_key(model, system, prompt):
+    blob = "\x00".join((model, system, prompt)).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _cache_get(model, system, prompt):
+    if not USE_CACHE:
+        return None
+    row = _cache.execute("SELECT reply FROM replies WHERE key = ?",
+                         (_cache_key(model, system, prompt),)).fetchone()
+    if row:
+        trace("llm", f"cache HIT ({model})", row[0])
+    return row[0] if row else None
+
+
+def _cache_put(model, system, prompt, reply):
+    if not USE_CACHE:
+        return
+    _cache.execute(
+        "INSERT OR REPLACE INTO replies (key, model, reply, created) "
+        "VALUES (?, ?, ?, datetime('now'))",
+        (_cache_key(model, system, prompt), model, reply))
+    _cache.commit()
+
 
 if LLM_BACKEND == "local":
     import torch
@@ -175,16 +237,50 @@ else:
     from google import genai
     from google.genai import types
 
-    _client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip(),
-                           http_options=types.HttpOptions(api_version="v1"))
+    _key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if not _key:
+        raise SystemExit(
+            "\nLLM_BACKEND is 'gemini' but no API key is set:\n"
+            '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
+            '  permanent :  setx GEMINI_API_KEY "your-key"   (then open a new shell)\n'
+            "  Colab     :  key icon in the sidebar -> GEMINI_API_KEY -> notebook access on\n"
+            "Or set LLM_BACKEND = 'local' above, which needs no key at all.")
+    _client = genai.Client(api_key=_key,
+                           http_options=types.HttpOptions(api_version=GEMINI_API_VERSION))
 
     def llm(prompt, system="You are a precise financial analysis assistant.", max_tokens=None):
-        r = _client.models.generate_content(
-            model=GEMINI_LLM, contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system, temperature=0,
-                max_output_tokens=max_tokens or MAX_NEW_TOKENS))
-        return (r.text or "").strip()
+        hit = _cache_get(GEMINI_LLM, system, prompt)
+        if hit is not None:
+            return hit
+        last = None
+        for attempt in range(GEMINI_RETRIES + 1):
+            try:
+                r = _client.models.generate_content(
+                    model=GEMINI_LLM, contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system, temperature=0,
+                        max_output_tokens=max_tokens or MAX_NEW_TOKENS))
+                text = (r.text or "").strip()
+                _cache_put(GEMINI_LLM, system, prompt, text)
+                return text
+            except Exception as e:
+                # 429 = daily/minute quota, 503 = capacity. Both are "come back later",
+                # not "this request is malformed" - retrying a 400 would just burn quota.
+                last = e
+                if not any(c in str(e) for c in ("429", "503", "RESOURCE_EXHAUSTED",
+                                                 "UNAVAILABLE")):
+                    raise
+                if attempt == GEMINI_RETRIES:
+                    break
+                wait = GEMINI_BACKOFF * (2 ** attempt)
+                print(f"  [llm] {type(e).__name__} - retry {attempt + 1}/"
+                      f"{GEMINI_RETRIES} in {wait:.0f}s")
+                time.sleep(wait)
+        raise RuntimeError(
+            f"Gemini failed after {GEMINI_RETRIES + 1} attempts. Free-tier caps are "
+            f"RPM/RPD per model (AI Studio dashboard); a 150-question run needs ~300 "
+            f"calls. Cached answers are kept, so re-running resumes rather than "
+            f"restarting.") from last
 
 
 last_raw = {}            # the model's unparsed reply, kept for the trace
@@ -324,7 +420,10 @@ def quant(params):
         args = (*tickers, y0, y1)
     else:
         sql = (f"SELECT f.ticker, f.calendar_year, f.fiscal_year, f.value, f.unit, "
-               f"f.restated, f.derived, f.note, f.accession_number, fl.doc_url "
+               f"f.restated, f.derived, f.note, f.accession_number, "
+               f"f.value_as_reported, f.split_factor, f.source_accn, f.source_filed, "
+               f"f.concept_as_reported, f.concept_used, f.component_accns, "
+               f"f.restated_in, f.restated_in_filed, f.tag_conflict, fl.doc_url "
                f"FROM financial_facts f JOIN filings fl USING (accession_number) "
                f"WHERE f.ticker IN ({marks}) AND f.metric = ? "
                f"AND f.calendar_year BETWEEN ? AND ? ORDER BY f.ticker, f.calendar_year")
@@ -343,14 +442,21 @@ def quant(params):
     # every question of that type (the professor's lookup / change / percentage split).
     unit = METRICS[metric]["unit"]
 
-    def fmt(v):
-        if unit == "ratio":
+    def fmt_any(v, u):
+        if v is None or pd.isna(v):
+            return "not reported"
+        if u == "ratio":
             return f"{v * 100:.1f}%"
-        if unit == "USD/shares":
-            return f"${v:,.2f}"
-        if unit == "shares":
+        if u == "USD/shares":
+            # Two decimals is how a filing prints EPS, but a split-adjusted figure needs a
+            # third to exist at all: NVIDIA's calendar-2020 EPS is 0.173, not 0.17 (D-45).
+            return f"${v:,.3f}" if abs(v) < 1 else f"${v:,.2f}"
+        if u == "shares":
             return f"{v:,.0f} shares"
         return f"${v:,.0f}"
+
+    def fmt(v):
+        return fmt_any(v, unit)
 
     def fmt_delta(v):                       # a change in a ratio is percentage POINTS
         return f"{v * 100:+.1f} pp" if unit == "ratio" else fmt(v)
@@ -383,12 +489,128 @@ def quant(params):
     # Every figure gets a citation key and a traceable source, so a numeric claim in the
     # answer can be checked the same way a quoted sentence can: [N3] must exist, and the
     # value the answer states must be the value behind it.
-    facts = [dict(key=f"N{i}", ticker=r.ticker, metric=metric,
-                  calendar_year=int(r.calendar_year), fiscal_year=int(r.fiscal_year),
-                  value=float(r.value), display=fmt(r.value), unit=unit,
-                  accession_number=r.accession_number,
-                  doc_url=getattr(r, "doc_url", ""))
-             for i, r in enumerate(rows.itertuples(), start=1)]
+    # One figure can need several citations, and D-45 says which. A value lifted straight
+    # out of its own filing needs one. A restated value needs two - the filing it is about
+    # and the filing it came from, each with the figure IT prints. A split-adjusted value
+    # needs the same two plus the conversion, because no filing prints the stored number
+    # (I-27). A derived value needs its operands, each with its own filing. The keys stay
+    # one-per-figure; the citations hang off the figure.
+
+    def as_filed(v, factor):
+        """What the SOURCE filing printed, before D-18's split conversion."""
+        if not factor or factor == 1 or pd.isna(factor):
+            return v
+        if unit == "USD/shares":            # value = source / factor
+            return v * factor
+        if unit == "shares":                # value = source * factor
+            return v / factor
+        return v
+
+    def components(parts):
+        """Every fact behind a derived figure or a ratio, keyed (ticker, year, metric)."""
+        if not parts:
+            return {}
+        q = (f"SELECT ticker, calendar_year, metric, value, unit, accession_number, "
+             f"source_accn, source_filed FROM financial_facts "
+             f"WHERE ticker IN ({','.join('?' * len(tickers))}) "
+             f"AND metric IN ({','.join('?' * len(parts))}) "
+             f"AND calendar_year BETWEEN ? AND ?")
+        got = pd.read_sql_query(q, conn, params=(*tickers, *parts, y0, y1))
+        return {(r.ticker, int(r.calendar_year), r.metric): r for r in got.itertuples()}
+
+    def operands(concept):
+        """Operand metric names out of "derived: revenue - cost_of_revenue"."""
+        if not concept or not str(concept).startswith("derived:"):
+            return [], False
+        toks = re.findall(r"_?[a-z_]+", str(concept)[8:])
+        pub = [tk for tk in toks if tk in FACT_METRICS]
+        return pub, any(tk.startswith("_") for tk in toks)
+
+    part_names = VIEW_PARTS.get(metric, [])
+    if METRICS[metric]["source"] == "fact" and "concept_used" in rows:
+        for c in rows["concept_used"].dropna().unique():
+            part_names += [m for m in operands(c)[0] if m not in part_names]
+    part_rows = components(part_names)
+
+    def citations(r):
+        cites, key = [], (r.ticker, int(r.calendar_year))
+        subject = getattr(r, "accession_number", None)
+        src = getattr(r, "source_accn", None)
+        factor = getattr(r, "split_factor", 1) or 1
+        reported = getattr(r, "value_as_reported", None)
+        derived = bool(getattr(r, "derived", 0))
+
+        if subject:                                   # the filing the figure is ABOUT
+            cites.append(dict(role="subject", accession_number=subject, filed=None,
+                              figure=fmt(reported) if pd.notna(reported) else None,
+                              detail=("the filing for this year" if pd.notna(reported)
+                                      else "the filing for this year; this figure is computed "
+                                           "from the components below, not reported as a "
+                                           "line item"
+                                      if METRICS[metric]["source"] == "view" else
+                                      "the filing for this year did not report this figure "
+                                      f"under {getattr(r, 'concept_used', metric)}")))
+        if src and src != subject:                    # the filing the value came FROM
+            cites.append(dict(role="source", accession_number=src,
+                              filed=str(getattr(r, "source_filed", "") or ""),
+                              figure=fmt(as_filed(float(r.value), factor)),
+                              detail="the most recent filing carrying this value"))
+        entered = getattr(r, "restated_in", None)
+        # A derived total has no first filing (D-48), and that absence arrives as a float
+        # NaN, which is truthy - so test for a real accession, not for truthiness.
+        if isinstance(entered, str) and entered.strip() and entered not in (subject, src):
+            # Where the figure we store entered the record, as against where it stands
+            # today (D-48). Only differs when a later filing reprinted it unchanged.
+            cites.append(dict(role="entered", accession_number=entered,
+                              filed=str(getattr(r, "restated_in_filed", "") or ""),
+                              figure=fmt(as_filed(float(r.value), factor)),
+                              detail="the first filing to carry this value"))
+        if factor != 1 and not pd.isna(factor):       # printed nowhere: say so (I-27)
+            cites.append(dict(role="split", accession_number=None, filed=None,
+                              figure=fmt(float(r.value)),
+                              detail=f"converted by {factor:g}:1 for a stock split after "
+                                     f"{getattr(r, 'source_filed', '') or 'the source filing'}; "
+                                     f"no filing prints this figure"))
+        if (src == subject and factor == 1 and pd.notna(reported)
+                and abs(float(r.value) - float(reported)) > 1e-6):
+            # One accession, two figures, and nothing above explains it: a derived value
+            # takes its provenance from the first operand, so a later operand can move the
+            # total while the citation still points at the original filing (O-23).
+            cites.append(dict(role="revision", accession_number=subject, filed=None,
+                              figure=fmt(float(r.value)),
+                              detail="this filing reports the figure above and is also named "
+                                     "as the source, so what moved the value is not "
+                                     "recorded - treat the figure as uncitable"))
+        for part in (VIEW_PARTS.get(metric) or (operands(getattr(r, "concept_used", None))[0]
+                                                if derived else [])):
+            pr = part_rows.get((*key, part))
+            if pr is None:
+                continue
+            cites.append(dict(role="component", accession_number=pr.source_accn or pr.accession_number,
+                              filed=str(pr.source_filed or ""), figure=fmt_any(pr.value, pr.unit),
+                              detail=f"{part}, an input to this figure"))
+        if derived and operands(getattr(r, "concept_used", None))[1]:
+            cites.append(dict(role="formula", accession_number=subject, filed=None, figure=None,
+                              detail=f"{r.concept_used}; operands prefixed _ are tagged in the "
+                                     f"filings but not kept as metrics, so their values are "
+                                     f"not quotable here"))
+            for part in str(getattr(r, "component_accns", "") or "").split("; "):
+                if "=" not in part:
+                    continue
+                name, _, where = part.partition("=")
+                accn, _, when = where.partition("@")
+                cites.append(dict(role="operand", accession_number=accn, filed=when,
+                                  figure=None, detail=f"{name}, taken from this filing"))
+        return cites
+
+    facts = []
+    for i, r in enumerate(rows.itertuples(), start=1):
+        facts.append(dict(key=f"N{i}", ticker=r.ticker, metric=metric,
+                          calendar_year=int(r.calendar_year), fiscal_year=int(r.fiscal_year),
+                          value=float(r.value), display=fmt(r.value), unit=unit,
+                          accession_number=r.accession_number,
+                          doc_url=getattr(r, "doc_url", ""),
+                          citations=citations(r)))
     summary = "\n".join(out + [f"({f})" for f in flags] + [f"(note: {n})" for n in notes])
     trace("quant", f"citable figures, one key per row ({len(facts)}; first 6 shown)",
           facts[:6])
@@ -509,10 +731,21 @@ def numbers_block(facts, summary):
     from, plus the summary line for whatever computation was asked for."""
     if not facts and not summary:
         return ""
-    lines = [f"[{f['key']}] {f['ticker']} {f['metric']}, calendar {f['calendar_year']} "
-             f"(fiscal {f['fiscal_year']}): {f['display']}"
-             f"  - source: accession {f['accession_number']}" for f in facts]
-    out = "NUMBERS (from the filings database, each with its source filing):\n" + "\n".join(lines)
+    lines = []
+    for f in facts:
+        lines.append(f"[{f['key']}] {f['ticker']} {f['metric']}, calendar {f['calendar_year']} "
+                     f"(fiscal {f['fiscal_year']}): {f['display']}")
+        for c in f.get("citations") or [dict(role="subject", accession_number=f["accession_number"],
+                                             filed=None, figure=None, detail="")]:
+            where = (f"accession {c['accession_number']}" if c["accession_number"]
+                     else "no filing")
+            when = f", filed {c['filed']}" if c.get("filed") else ""
+            shows = f" reports {c['figure']}" if c.get("figure") else ""
+            lines.append(f"       - {c['role']}: {where}{when}{shows}"
+                         + (f" ({c['detail']})" if c.get("detail") else ""))
+    out = ("NUMBERS (from the filings database; a figure may carry several citations - the "
+           "filing it is about, the filing it came from, its components):\n"
+           + "\n".join(lines))
     return out + (f"\n\nCOMPUTED:\n{summary}" if summary else "")
 
 
@@ -595,8 +828,13 @@ def answer(question, verbose=True, trace_file=None):
             print(f"  SQL     {' '.join(sql['sql'].split())[:150]}")
             print(f"          params={sql['args']} -> {len(rows)} rows")
         for f in facts[:8]:
+            cc = f.get("citations") or []
             print(f"  [{f['key']}]{'':<4}{f['ticker']} {f['metric']} {f['calendar_year']} "
-                  f"= {f['display']}  (accession {f['accession_number']})")
+                  f"= {f['display']}  ({len(cc)} citation{'' if len(cc) == 1 else 's'}: "
+                  f"{', '.join(c['role'] for c in cc) or 'none'})")
+            for c in cc:
+                print(f"           {c['role']:<10} {c['accession_number'] or '-':<22} "
+                      f"{c.get('figure') or '':<18} {c.get('detail', '')[:58]}")
         if len(facts) > 8:
             print(f"          ... {len(facts) - 8} more figures")
         if numbers_text:

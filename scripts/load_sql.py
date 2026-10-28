@@ -159,8 +159,11 @@ CREATE TABLE financial_facts (
     accession_number    TEXT NOT NULL REFERENCES filings(accession_number),
     concept_as_reported TEXT,
     concept_used        TEXT NOT NULL,
-    source_accn         TEXT,                  -- filing the headline value came from
+    source_accn         TEXT,                  -- newest filing carrying the headline value
     source_filed        TEXT,
+    restated_in         TEXT,                  -- FIRST filing to carry it: where it entered (D-48)
+    restated_in_filed   TEXT,
+    component_accns     TEXT,                  -- derived rows: operand=accn@filed, each one (O-23)
     tag_conflict        INTEGER NOT NULL,
     alt_values          TEXT,
     sec_frame           TEXT,
@@ -259,11 +262,12 @@ filings["predecessor_cik"] = filings["predecessor_cik"].astype(int)
 fact_cols = ["ticker", "metric", "calendar_year", "fiscal_year", "unit", "value",
              "value_as_reported", "restated", "derived", "split_factor", "period_start",
              "period_end", "accession_number", "concept_as_reported", "concept_used",
-             "source_accn", "source_filed", "tag_conflict", "alt_values", "sec_frame", "note"]
+             "source_accn", "source_filed", "restated_in", "restated_in_filed",
+             "component_accns", "tag_conflict", "alt_values", "sec_frame", "note"]
 facts_out = facts[fact_cols].copy()
 for c in ["restated", "derived", "tag_conflict"]:
     facts_out[c] = facts_out[c].astype(int)
-for c in ["period_start", "period_end", "source_filed"]:    # ISO dates, no time part
+for c in ["period_start", "period_end", "source_filed", "restated_in_filed"]:  # ISO, no time
     facts_out[c] = pd.to_datetime(facts_out[c]).dt.strftime("%Y-%m-%d")
 
 # Rebuild from scratch every run - the DB is an output, not a store of record.

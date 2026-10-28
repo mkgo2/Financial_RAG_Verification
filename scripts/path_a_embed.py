@@ -249,7 +249,47 @@ def search(question, where=None, k=5):
     })
 
 
+def verify_index(collection, sample=12):
+    """Prove the VECTOR index is complete, not just the metadata segment.
+
+    I-25: `collection.count()` reads the metadata segment. On 2026-10-12 that said
+    6,986 while the HNSW index held ~840, so the build reported success and retrieval
+    silently searched 12% of the corpus for two weeks. count() cannot detect this.
+    Two things only a real index can do: return a chunk as its own nearest neighbour,
+    and answer a metadata-filtered query at all.
+    """
+    problems = []
+    docs = collection.get(limit=sample, include=["documents"])
+    hits = 0
+    for cid, doc in zip(docs["ids"], docs["documents"]):
+        qv = embed([doc[:1200]], TASK_DOC)[0]
+        res = collection.query(query_embeddings=[qv], n_results=3)
+        hits += cid in res["ids"][0]
+    print(f"  self-retrieval : {hits}/{len(docs['ids'])} chunks found themselves")
+    if hits < len(docs["ids"]) * 0.9:
+        problems.append(f"only {hits}/{len(docs['ids'])} chunks are in the vector index")
+
+    try:
+        got = collection.query(query_embeddings=[embed(["revenue growth"], TASK_QUERY)[0]],
+                               n_results=5, where={"ticker": chunks["ticker"].iloc[0]})
+        print(f"  filtered query : OK ({len(got['ids'][0])} hits)")
+    except Exception as e:
+        print(f"  filtered query : FAILED - {type(e).__name__}: {str(e)[:80]}")
+        problems.append("metadata-filtered queries fail (D-10 routes depend on them)")
+    return problems
+
+
 if collection.count() == len(chunks):
+    print(f"\nVerifying the vector index (not just the row count):")
+    problems = verify_index(collection)
+    if problems:
+        print("\n*** THE STORE IS NOT USABLE ***")
+        for p in problems:
+            print(f"  - {p}")
+        raise SystemExit(
+            "Delete the collection and rebuild; do NOT resume, because resume trusts "
+            "the same row count that is already wrong. See NOTES I-25.")
+    print("  index verified\n")
     for question, where in SMOKE_TESTS:
         print(f"\nQ: {question}   filter={where}")
         print(search(question, where).to_string(index=False))
@@ -263,9 +303,28 @@ copy the finished folder afterwards.
 """
 
 if IN_COLAB and collection.count() == len(chunks):
+    # I-25: close() BEFORE copying. Chroma holds the HNSW index in memory and writes it
+    # on a sync threshold or a clean shutdown; the sqlite file is written as it goes.
+    # Copying a live store therefore captures complete metadata beside a near-empty
+    # vector index - which is exactly what happened on 2026-10-12, and `count()` reads
+    # the metadata, so the copy looked complete. close() flushes, then we re-open the
+    # COPY and verify that, because the copy is what the pipeline will actually use.
+    chroma.close()
     if os.path.exists(CHROMA_DIR):
         shutil.rmtree(CHROMA_DIR)
     shutil.copytree(CHROMA_BUILD, CHROMA_DIR)
     size = sum(os.path.getsize(os.path.join(dp, f))
                for dp, _, fs in os.walk(CHROMA_DIR) for f in fs)
     print(f"Copied to {CHROMA_DIR} ({size / 1e6:.0f} MB)")
+
+    print("Verifying the COPY (the source passing proves nothing about the copy):")
+    copied = chromadb.PersistentClient(path=CHROMA_DIR).get_collection(COLLECTION)
+    problems = verify_index(copied)
+    if copied.count() != len(chunks):
+        problems.append(f"copy holds {copied.count():,} of {len(chunks):,} rows")
+    if problems:
+        print("\n*** THE COPY ON DRIVE IS NOT USABLE ***")
+        for p in problems:
+            print(f"  - {p}")
+        raise SystemExit("Do not use this store. Re-run; see NOTES I-25.")
+    print(f"  copy verified - {copied.count():,} chunks, index complete")

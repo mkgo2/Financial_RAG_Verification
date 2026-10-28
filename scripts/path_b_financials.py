@@ -457,10 +457,19 @@ def resolve_tags(fact_sets, tags, unit, filings_t, extra=None):
             same["own"] = same["accn"] == f.accession_number
             best = same.sort_values(["prec", "own", "filed", "priority"],
                                     ascending=[True, False, False, True]).iloc[0]
+        # D-48: `source_accn` is the NEWEST filing carrying the headline value; this is the
+        # FIRST one to carry it - where the figure we store entered the record. The two
+        # differ only when a later filing reprints the figure unchanged. "The filing that
+        # restated it" would be ambiguous (one figure in the corpus was restated twice),
+        # whereas "the first filing to carry the value we store" is exact for every fact.
+        carries = at_end[at_end["val"].apply(lambda v: same_figure(v, best["val"], unit))]
+        first = carries.sort_values(["filed", "priority"]).iloc[0]
         frame = at_end["frame"].dropna()
         rec.update(value_latest=float(best["val"]), concept_used=best["tag"],
                    source_accn=best["accn"], source_form=best["form"],
-                   source_filed=best["filed"], sec_frame=frame.iloc[0] if len(frame) else None)
+                   source_filed=best["filed"], restated_in=first["accn"],
+                   restated_in_filed=first["filed"],
+                   sec_frame=frame.iloc[0] if len(frame) else None)
         out.append(rec)
     return pd.DataFrame(out)
 
@@ -504,10 +513,13 @@ def derive_metric(results, formula, accessions):
     """Combine already-resolved metrics filing by filing, for both value columns.
 
     As-reported operands all come from the same filing, so a derived as-reported value
-    is still internally consistent. Provenance is taken from the first operand.
+    is still internally consistent. The headline value is a different matter: each operand
+    contributes ITS newest figure, which may come from a different filing, so provenance
+    follows the newest operand and every operand's filing is recorded beside it (O-23).
     """
     op, operands = formula
     as_rep = latest = meta = None
+    used = {}                               # operand name -> its reindexed frame
     for i, o in enumerate(operands):
         name, optional = o.rstrip("?"), o.endswith("?")
         r = results.get(name)
@@ -523,6 +535,7 @@ def derive_metric(results, formula, accessions):
         as_rep = sign * a if as_rep is None else as_rep + sign * a
         latest = sign * l if latest is None else latest + sign * l
         meta = r if meta is None else meta
+        used[name] = r
     if as_rep is None:                      # every operand optional and absent
         return pd.DataFrame()
 
@@ -531,8 +544,25 @@ def derive_metric(results, formula, accessions):
                         "value_as_reported": as_rep.values, "value_latest": latest.values})
     out["concept_as_reported"] = np.where(out["value_as_reported"].notna(), label, None)
     out["concept_used"] = label
-    for c in ["period_start", "fy_xbrl", "source_accn", "source_form", "source_filed", "sec_frame"]:
+    for c in ["period_start", "fy_xbrl", "sec_frame"]:
         out[c] = meta[c].values
+
+    # O-23: the sum moves when ANY operand is restated, so the first operand's filing is
+    # not the provenance - the newest operand's is. `component_accns` keeps all of them,
+    # because a derived figure is only as citable as its least citable input.
+    filed = {n: pd.to_datetime(d["source_filed"], errors="coerce") for n, d in used.items()}
+    newest = []                             # the operand whose source filing is latest
+    for a in accessions:
+        dated = [(filed[n].loc[a], n) for n in used if pd.notna(filed[n].loc[a])]
+        newest.append(max(dated)[1] if dated else None)
+    for c in ["source_accn", "source_form", "source_filed"]:
+        out[c] = [used[n][c].loc[a] if n else meta[c].loc[a]
+                  for a, n in zip(accessions, newest)]
+    out["component_accns"] = [
+        "; ".join(f"{n}={used[n]['source_accn'].loc[a]}@{filed[n].loc[a]:%Y-%m-%d}"
+                  for n in used if pd.notna(used[n]["source_accn"].loc[a])
+                  and pd.notna(filed[n].loc[a]))
+        for a in accessions]
     out["tag_conflict"], out["alt_values"] = False, ""
     return out[out["value_latest"].notna() | out["value_as_reported"].notna()].reset_index(drop=True)
 
@@ -600,6 +630,16 @@ for tk, filings_t in index.groupby("ticker", sort=False):
     print(f"{tk}: {len(shown)}/{len(PUBLIC)} metrics | {', '.join(shown)}")
 
 facts_all = pd.concat(all_rows, ignore_index=True)
+# Only derived rows carry operand provenance; a tagged figure's single source_accn is the
+# whole story, so the column is empty for it rather than absent (O-23).
+if "component_accns" not in facts_all:
+    facts_all["component_accns"] = ""
+facts_all["component_accns"] = facts_all["component_accns"].fillna("")
+# Mirror image: `restated_in` belongs to tagged figures. A derived total appears in no
+# filing, so there is no first filing to carry it - its operands carry their own (D-48).
+for c in ("restated_in", "restated_in_filed"):
+    if c not in facts_all:
+        facts_all[c] = None
 
 """## 5. Attach filing identity, pick the headline value, derive the period
 
@@ -668,6 +708,7 @@ financials = facts_all[~facts_all["internal"]][[
     "metric", "unit", "value", "value_as_reported", "restated", "derived", "split_factor",
     "fiscal_year", "calendar_year", "period_start", "period_end", "accession_number",
     "concept_as_reported", "concept_used", "source_accn", "source_filed",
+    "restated_in", "restated_in_filed", "component_accns",
     "tag_conflict", "alt_values", "sec_frame", "note",
 ]].sort_values(["ticker", "calendar_year", "metric"]).reset_index(drop=True)
 print(f"\nFinancial facts: {len(financials):,} rows "
@@ -864,13 +905,30 @@ if l1_fail:
     print(pd.DataFrame(l1_fail, columns=["ticker", "metric", "year", "which"]).to_string(index=False))
 
 # ---- Level 2 ---------------------------------------------------------------------
-def visible_text(url):
-    """The 10-K as a reader sees it: tags stripped, entities decoded."""
+FILING_HTML_DIR = os.path.join(DATA_DIR, "cache", "filings")   # written by path_a_sections
+
+
+def strip_tags(html):
+    t = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", t)))
+
+
+def visible_text(url, accession=None):
+    """The 10-K as a reader sees it: tags stripped, entities decoded.
+
+    Path A already caches every filing's raw HTML under data/cache/filings, so this reads
+    that instead of re-fetching 96 documents - which also lets the whole script re-run
+    offline from the caches.
+    """
+    if accession:
+        path = os.path.join(FILING_HTML_DIR, accession.replace("-", "") + ".html")
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                return strip_tags(f.read().decode("utf-8", "replace"))
     r = http_get(url, timeout=120)
     if r is None:
         return None
-    t = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", r.text)
-    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", t)))
+    return strip_tags(r.text)
 
 
 def display_forms(v, unit):

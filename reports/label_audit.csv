@@ -1,0 +1,82 @@
+question_id,sheet,needs_quote,n_filings,n_candidates,best_distinct,n_terms,verdict,question,terms
+H11,hybrid,False,2,1,2,3,thin,What was NVIDIA's revenue in 2024?,revenue; net revenue; net sales
+H12,hybrid,False,4,1,2,3,thin,How much did NVIDIA's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+H13,hybrid,False,4,1,2,3,thin,By what percentage did NVIDIA's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+H23,hybrid,False,2,7,5,7,ok,What was Meta's capital expenditure in 2024?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H16,hybrid,False,4,8,2,3,ok,How much did AMD's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+H17,hybrid,False,4,8,2,3,ok,By what percentage did AMD's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+H20,hybrid,False,4,8,3,6,ok,How much did Micron's gross margin change from 2022 to 2023?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin
+H21,hybrid,False,4,8,3,6,ok,By what percentage did Micron's gross margin change from 2022 to 2023?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin
+H28,hybrid,False,4,8,3,5,ok,How much did Microsoft's operating income change from 2023 to 2024?,operating; operating income; operating expenses; operating margin; income
+H29,hybrid,False,4,8,3,5,ok,By what percentage did Microsoft's operating income change from 2023 to 2024?,operating; operating income; operating expenses; operating margin; income
+H32,hybrid,False,4,8,1,2,ok,How much did Alphabet's R&D expense change from 2023 to 2024?,expense; research and development
+H33,hybrid,False,4,8,1,2,ok,By what percentage did Alphabet's R&D expense change from 2023 to 2024?,expense; research and development
+H40,hybrid,False,4,8,2,3,ok,How much did Broadcom's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+H41,hybrid,False,4,8,2,3,ok,By what percentage did Broadcom's revenue change from 2023 to 2024?,revenue; net revenue; net sales
+X2,hybrid,False,4,8,6,16,ok,NVIDIA describes supply constraints in 2023 - did inventory and revenue move consistently with that?,supply; supply chain; foundry; capacity; wafer; substrate; lead time; constraints; inventory; inventories; purchase commitment; revenue; net revenue; net sales; move; consistently
+H19,hybrid,False,2,10,3,6,ok,What was Micron's gross margin in 2023?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin
+X6,hybrid,False,2,10,2,7,ok,Microsoft's 2016 filing reports revenue that differs from today's database value - which is right and why?,revenue; net revenue; net sales; differs; today; database; right
+H27,hybrid,False,2,11,3,5,ok,What was Microsoft's operating income in 2024?,operating; operating income; operating expenses; operating margin; income
+H15,hybrid,False,2,12,2,3,ok,What was AMD's revenue in 2024?,revenue; net revenue; net sales
+X10,hybrid,False,6,12,4,10,ok,Broadcom's net income series changes basis in 2019 - what happened and does it affect growth rates?,net; income; series; changes; basis; happened; affect; growth; rates; net income
+H24,hybrid,False,4,14,5,7,ok,How much did Meta's capital expenditure change from 2023 to 2024?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H25,hybrid,False,4,14,5,7,ok,By what percentage did Meta's capital expenditure change from 2023 to 2024?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H35,hybrid,False,2,15,5,7,ok,What was Oracle's capital expenditure in 2025?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H39,hybrid,False,2,16,2,3,ok,What was Broadcom's revenue in 2024?,revenue; net revenue; net sales
+H36,hybrid,False,4,19,5,7,ok,How much did Oracle's capital expenditure change from 2024 to 2025?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H37,hybrid,False,4,19,5,7,ok,By what percentage did Oracle's capital expenditure change from 2024 to 2025?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+X7,hybrid,False,2,23,2,6,ok,AMD's 2017 revenue changed between filings - what accounts for the difference?,revenue; net revenue; net sales; between; accounts; difference
+H31,hybrid,False,2,27,1,2,ok,What was Alphabet's R&D expense in 2024?,expense; research and development
+X9,hybrid,False,2,35,4,12,ok,"Amazon's gross margin is not comparable to its peers - why, and what does its cost of sales include?",gross; gross margin; cost of revenue; cost of sales; margin; operating margin; not; comparable; peers; cost; sales; include
+X8,hybrid,False,2,42,4,13,ok,Oracle reports no total cost of revenue - how was gross margin computed and is it comparable?,total; cost; revenue; net revenue; net sales; gross; gross margin; cost of revenue; cost of sales; margin; operating margin; computed; comparable
+H14,hybrid,True,2,1,2,3,thin,Why did NVIDIA's revenue change in 2024?,revenue; net revenue; net sales
+H6,hybrid,True,2,3,2,4,ok,"Did Microsoft's R&D spending grow in 2024, and how does the filing explain it?",spending; grow; explain; research and development
+C9,quant,True,1,4,4,7,ok,Why did AMD's gross margin fall in 2022?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin; fall
+L2,qualitative,True,1,4,3,7,ok,Why did Micron say its gross margin declined in 2023?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin; declined
+L6,qualitative,True,2,5,3,5,ok,How does Microsoft describe its relationship with OpenAI as a risk?,relationship; openai; artificial intelligence; partnership; risk
+X4,hybrid,True,4,6,4,10,ok,Meta says it is disciplined on costs - is that consistent with its operating margin trend since 2022?,disciplined; costs; operating; operating income; operating expenses; operating margin; margin; gross margin; trend; since
+H22,hybrid,True,2,7,3,6,ok,Why did Micron's gross margin change in 2023?,gross; gross margin; cost of revenue; cost of sales; margin; operating margin
+H3,hybrid,True,2,7,3,7,ok,"How much did Micron's gross margin fall in 2023, and why?",gross; gross margin; cost of revenue; cost of sales; margin; operating margin; fall
+L30,qualitative,True,4,8,4,6,ok,What does Oracle say about data centre capacity constraints?,data; data center; data centre; centre; capacity; constraints
+X3,hybrid,True,4,8,6,14,ok,Oracle describes heavy AI data centre investment - does its capital expenditure support that claim?,heavy; data; data center; data centre; centre; investment; capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; support; claim
+L19,qualitative,True,6,12,3,5,ok,What does Palantir say about stock-based compensation in its MD&A?,stock-based; stock-based compensation; share-based; compensation; share-based compensation
+L22,qualitative,True,6,12,4,5,ok,What does Broadcom say about integrating VMware?,integrating; integration; integrate; acquisition; vmware
+L27,qualitative,True,1,12,4,5,ok,Why did Amazon say operating income changed in 2022?,operating; operating income; operating expenses; operating margin; income
+L9,qualitative,True,6,12,5,7,ok,How does Palantir describe its dependence on government customers?,dependence; government; federal; agencies; public sector; contract; customers
+H26,hybrid,True,2,13,4,7,ok,Why did Meta's capital expenditure change in 2024?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H30,hybrid,True,2,13,3,5,ok,Why did Microsoft's operating income change in 2024?,operating; operating income; operating expenses; operating margin; income
+H38,hybrid,True,2,13,5,7,ok,Why did Oracle's capital expenditure change in 2025?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center
+H4,hybrid,True,2,13,7,9,ok,"Did Meta's capital expenditure rise in 2025, and what reasons were given?",capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center; rise; reasons
+L12,qualitative,True,10,13,4,7,ok,What cybersecurity risks does Alphabet describe?,cybersecurity; cyber; security incident; breach; intrusion; ransomware; risks
+L25,qualitative,True,2,13,6,8,ok,What does Meta say about its capital expenditure plans in MD&A?,capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center; plans
+H1,hybrid,True,2,15,2,6,ok,"Did NVIDIA's revenue grow in 2024, and what did management say caused the change?",revenue; net revenue; net sales; grow; management; caused
+L7,qualitative,True,1,15,5,9,ok,What reasons did AMD give for data centre revenue growth in 2024?,reasons; data; data center; data centre; centre; revenue; net revenue; net sales; growth
+L23,qualitative,True,8,16,8,14,ok,What does Micron say about government subsidies such as the CHIPS Act?,government; federal; agencies; public sector; contract; subsidies; CHIPS Act; grant; subsidy; incentive; investment tax credit; such; chips; act
+H2,hybrid,True,2,17,5,10,ok,"Did Oracle's capital expenditure grow in 2025, and what did management say was driving it?",capital; capital expenditure; capital expenditures; purchases of property; expenditure; property and equipment; data center; grow; management; driving
+L16,qualitative,True,1,17,6,13,ok,What explanation did Microsoft give for cloud gross margin changes in 2024?,explanation; cloud; OCI; Azure; AWS; infrastructure; gross; gross margin; cost of revenue; cost of sales; margin; operating margin; changes
+H18,hybrid,True,2,19,2,3,ok,Why did AMD's revenue change in 2024?,revenue; net revenue; net sales
+L10,qualitative,True,10,20,3,6,ok,What does Broadcom say about customer concentration?,customer; customers; concentration; largest customers; significant portion; five customers
+L13,qualitative,True,10,20,7,10,ok,What does Micron say about memory pricing cycles?,memory; pricing; price; average selling price; oversupply; cyclical; cycles; cycle; downturn; demand
+L14,qualitative,True,10,20,10,13,ok,How does Meta describe regulatory risk in the European Union?,regulatory; regulation; legislation; law; authorities; risk; european; European Union; Europe; EU; Digital Markets; GDPR; union
+L15,qualitative,True,10,20,4,7,ok,What does NVIDIA say about dependence on third-party foundries?,dependence; third-party; foundries; foundry; TSMC; wafer; subcontract
+L17,qualitative,True,10,20,4,4,ok,How does AMD describe its competition with NVIDIA?,competition; compete; competitors; competitive
+L18,qualitative,True,10,20,6,7,ok,What does Amazon say about AWS operating margin in its MD&A?,aws; operating; operating income; operating expenses; operating margin; margin; gross margin
+L20,qualitative,True,10,20,4,6,ok,What risks does Oracle describe about its acquisition strategy?,risks; acquisition; acquire; integration; integrate; strategy
+L21,qualitative,True,10,20,4,7,ok,How does Alphabet describe risks to its advertising revenue?,risks; advertising; advertisers; ad revenue; revenue; net revenue; net sales
+L28,qualitative,True,10,20,5,8,ok,What does AMD say about supply constraints?,supply; supply chain; foundry; capacity; wafer; substrate; lead time; constraints
+L3,qualitative,True,10,20,6,12,ok,How does Oracle describe competition in cloud infrastructure?,competition; compete; competitors; competitive; cloud; OCI; Azure; AWS; infrastructure; data center; data centre; capacity
+L8,qualitative,True,10,20,6,10,ok,What does Amazon say about competition in cloud services?,competition; compete; competitors; competitive; cloud; OCI; Azure; AWS; infrastructure; services
+X5,hybrid,True,2,20,3,6,ok,AMD describes share gains in 2024 - is its revenue growth consistent with that?,share; gains; revenue; net revenue; net sales; growth
+H42,hybrid,True,2,22,2,3,ok,Why did Broadcom's revenue change in 2024?,revenue; net revenue; net sales
+H7,hybrid,True,3,22,1,6,ok,"Did Palantir become profitable, and what does management attribute it to?",become; profitable; profitability; net income; management; attribute
+H8,hybrid,True,2,23,4,6,ok,"How much did Amazon's operating income change in 2022, and what caused it?",operating; operating income; operating expenses; operating margin; income; caused
+L11,qualitative,True,1,23,4,9,ok,Why did Oracle say its cloud revenue grew in 2025?,cloud; OCI; Azure; AWS; infrastructure; revenue; net revenue; net sales; grew
+L26,qualitative,True,3,26,2,3,ok,What does Microsoft describe as risks from AI model development?,risks; model; development
+L1,qualitative,True,1,27,5,9,ok,What supply chain risks does NVIDIA describe in its 2024 filing?,supply; supply chain; foundry; capacity; wafer; substrate; lead time; chain; risks
+X1,hybrid,True,2,29,5,9,ok,Management said Micron's 2024 results improved - is that consistent with the reported operating margin?,management; results; improved; operating; operating income; operating expenses; operating margin; margin; gross margin
+L4,qualitative,True,2,33,3,6,ok,What does Meta say about the risks of its AI infrastructure investment?,risks; infrastructure; data center; data centre; capacity; investment
+H5,hybrid,True,2,38,5,11,ok,"How did AMD's data centre business perform in 2024, in revenue and in management's words?",data; data center; data centre; centre; business; perform; revenue; net revenue; net sales; management; words
+H34,hybrid,True,2,45,1,2,ok,Why did Alphabet's R&D expense change in 2024?,expense; research and development
+L5,qualitative,True,3,94,6,10,ok,What export control risks does NVIDIA describe regarding China?,export; export control; license; licence; China; Bureau of Industry; control; risks; regarding; Hong Kong
+L29,qualitative,True,3,103,5,5,ok,How does Palantir describe competition for AI software?,competition; compete; competitors; competitive; software
+L24,qualitative,True,2,125,5,10,ok,How does NVIDIA describe demand risk for its data centre products?,demand; forecast; order; backlog; risk; data; data center; data centre; centre; products
