@@ -381,6 +381,9 @@ Reply with exactly this JSON:
 Rules:
 - Years are CALENDAR years. A fiscal year mentioned in the question maps to the calendar
   year holding most of it.
+- The year range above is a FACT about this database, not a prediction. Every year in it
+  is present, including the most recent one, whose 10-Ks were filed the following year.
+  Judge a year by that range alone - never by whether you expect the data to exist yet.
 - "unsupported" if the metric or company is not listed, even if it sounds financial.
 - computation "value" for a plain lookup, "change" for an absolute increase or decrease,
   "percent_change" for a percentage, "average" for a mean, "trend" for a series over time.

@@ -2004,3 +2004,62 @@ time now.
 Note that these two changes push in opposite directions on memory: removing the cap makes
 a narrowed query use all six slots instead of two, which lengthens the prompt, while
 float16 removes the materialised attention matrix. The float16 saving is much the larger.
+
+### I-39 - The router calls 2025 unsupported, because the model does not believe it exists
+
+First full run of the seven demo questions, 2026-10-29. "How much did AMD's revenue
+increase between **2020 and 2025**?" came back:
+
+```json
+{"route": "unsupported", "confidence": 0.0,
+ "reasoning": "Revenue data for AMD between 2020 and 2025 is not available in the
+  stored metrics."}
+```
+
+It is available. AMD has all ten calendar years, 2025 revenue is $34,639,000,000, taken
+from the FY2025 10-K `0000002488-26-000018` filed 2026-02-04, with no nulls and no
+restatement. The row is as clean as any in the table. The same question routed
+`quantitative` / `change` / confidence 0.95 on the previous run.
+
+The cause is not the data and not the retrieval: **the corpus extends past the model's
+knowledge horizon.** Qwen3-4B-Instruct-2507 was trained before the FY2025 filings existed,
+so when a question names 2025 explicitly its prior - annual data for that year cannot be
+out yet - overrides the system prompt that lists 2016-2025 as held. The prompt stated the
+range but never said the range was authoritative, so the model treated it as a claim to be
+checked against what it knows.
+
+A second probe made it unambiguous. Asked the bare question "AMD Revenue in 2025?":
+
+```
+ROUTE unsupported | confidence 0.95
+why: 2025 is outside the available data range of 2016-2025 for AMD
+```
+
+The stated reason **contradicts itself in its own sentence**: 2025 is the endpoint of
+2016-2025. The model is not evaluating the range at all. It pattern-matches "2025 is too
+recent to exist", decides unsupported, and then writes a justification that quotes the very
+range it is violating. And this time **confidence was 0.95**, where the first instance
+reported 0.0.
+
+That kills confidence as a signal. Across one run it reported 0.0 on a wrong abstention,
+0.0 on two correct ones, and 0.95 on another wrong one. It tracks nothing about
+correctness, and no scorer should weight it.
+
+Note which questions it hits. Q1 (NVIDIA 2024) and Q3 (Micron 2022-2024) were fine. Q5
+(Oracle, no years given) had the router fill 2016-2025 itself and did **not** route
+unsupported. It is the year written *in the question text* that triggers it.
+
+Fixed in the router prompt, by making the range a fact rather than a claim:
+
+> The year range above is a FACT about this database, not a prediction. Every year in it
+> is present, including the most recent one, whose 10-Ks were filed the following year.
+> Judge a year by that range alone - never by whether you expect the data to exist yet.
+
+Worth keeping as an evaluation finding in its own right. A false "unsupported" on an
+answerable question is the most damaging error this system makes, and it cannot be caught
+by confidence: this one reported **0.0**, exactly like the two *correct* abstentions in the
+same run (Tesla, and a 2027 forecast). Any scorer keyed on confidence will grade all three
+alike. The distinction has to come from the label, not the model.
+
+It also sets a standing trap for the corpus: every year the window advances, the newest
+year is one the model has never seen, and this reappears unless the prompt keeps saying so.
