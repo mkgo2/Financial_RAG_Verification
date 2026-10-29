@@ -910,7 +910,11 @@ against coverage. Needs the real model before any conclusion.
 "Error finding id". The Drive copy is intact. Re-copy the whole folder including the
 UUID-named subdirectories, which hold the actual index.
 
-### D-38 - Synthesis sees the WHOLE retrieved chunk, not a trimmed head
+### D-52 - Synthesis sees the WHOLE retrieved chunk, not a trimmed head
+
+*(Renumbered 2026-10-29: this was a second D-38. The three references to D-38 in
+`path_a_chunks.py` all mean the character-spans decision below, which keeps the
+number.)*
 
 `synthesise()` originally truncated each passage at `[:1200]` characters, a number carried
 over from the Step-4 cost model's per-call token budget (NOTES "Synthesis 1,675"). That
@@ -1669,3 +1673,264 @@ written as unsupported, and its `test` column already says "per share class pre-
 Alphabet's FY2016 computation shows 345,131 / 48,859 / 353,575 shares across the three
 classes, which do not combine into a consolidated figure by any naive route. A system that
 summed them would be wrong about Alphabet, not merely about our tables.
+
+## Step 19 - The repo, Colab, and three bugs that only appear there (2026-10-29)
+
+The code moved to `github.com/mkgo2/Financial_RAG_Verification` (private, `master`) so that
+Colab can pull it instead of the scripts being pasted into cells by hand. `README.md` has
+the workflow; this records the decisions and what broke.
+
+### D-50 - Code on `/content`, data on Drive - and the split was already free
+
+Colab clones the repo to `/content/capstone-code` each runtime and leaves every output
+under `MyDrive/capstone`. This needed no change to the pipeline, because the scripts set
+
+```python
+ROOT = "/content/drive/MyDrive/capstone"
+```
+
+outright when they detect Colab, rather than deriving it from the script's own location.
+Had `ROOT` been computed from `__file__`, cloning to `/content` would have scattered the
+data there and lost it on every disconnect. The code is disposable; the data is not. The
+repo must never be cloned into Drive - I-15 (SQLite and Chroma built on a Drive mount come
+out empty) is why `load_sql.py` and `path_a_embed.py` build under `/content` and copy
+afterwards.
+
+### I-29 - `drive.mount()` cannot work in a subprocess, and the preamble hid why
+
+Every script carried the same preamble:
+
+```python
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    ROOT, IN_COLAB = "/content/drive/MyDrive/capstone", True
+except ImportError:
+    ROOT = ...
+```
+
+Run from a notebook cell that is fine. Run as `!python scripts/x.py` it is not:
+`drive.mount()` asks the Colab frontend for access **through the IPython kernel**, and a
+subprocess has none, so it dies with `AttributeError: 'NoneType' object has no attribute
+'kernel'`. The `except ImportError` never fires, because the import *succeeded* -
+`google.colab` is installed in the subprocess too. So the local fallback was unreachable
+and the stage died on its first line.
+
+Fixed in all nine scripts: detect Colab by the import alone, and mount only when
+`/content/drive/MyDrive` is not already there. The notebook mounts once from a cell, where
+there is a kernel, and every subprocess afterwards uses that mount. **Run the notebook's
+environment cell before any stage** - that was always implied and is now load-bearing.
+
+### I-30 - `dtype="auto"` asks the model, and a T4 cannot answer bfloat16
+
+`qa_pipeline.py` loaded Qwen3-4B with `dtype="auto"`, which takes the dtype from the model
+config. Qwen3 asks for bfloat16; a T4 is compute capability 7.5 and has no hardware support
+for it, so it falls back to something very slow or dies on a single op. It now asks the
+device instead - `torch.cuda.is_bf16_supported()` - and a T4 gets float16 while an A100 or
+L4 keeps bfloat16. The free Colab GPU is the one the evaluation will actually run on, so
+the default has to be right for it.
+
+### I-31 - A Colab push reverted three weeks of work, from a stale copy on Drive
+
+The notebook's copy-back cell copied `data/financials_long.csv` from Drive into the clone
+and `commit -am` committed it. Drive's copy was the one Colab had last written - in early
+October - so the file went back to its 2026-10-05 shape and silently lost `restated_in`,
+`restated_in_filed` and `component_accns`: all of D-47 and D-48. Nothing in that run had
+produced anything to refresh; it had died on `ingestion_pipeline.py` (I-29) before the
+first stage finished.
+
+| commit | date | columns |
+|---|---|---|
+| `43db7e0` | 2026-10-05 | 24 |
+| `90ebd77` | 2026-10-27 | **27** |
+| `afb4d04` | 2026-10-29 | 24 |
+
+Two causes, both mine. The cell assumed Drive was the fresher copy, which is only true for
+files Colab wrote most recently - and `financials_long.csv` had been rebuilt *locally* on
+the 27th and 28th. And `commit -am` sweeps up every tracked modification, so nobody had to
+look at what was going up.
+
+The guard is structural, not chronological: **refuse any copy that would drop a column or a
+row**, and name what it would drop. Modification times are useless here - a fresh clone
+stamps every repo file with the clone time, so Drive always looks older by mtime and the
+check would skip everything. The push cell now stages the copied files by name.
+
+The deeper lesson is about tracking build outputs in git while keeping a second copy on
+Drive: two sources of truth for a derived file, with a one-directional, blind sync. The
+commit message said "Refresh pipeline outputs from a Colab run" and was literally true. It
+refreshed the repo *from Drive*. Nothing recorded that Drive was behind.
+
+### D-51 - Traces stay out of git
+
+`qa_pipeline.py` writes `reports/trace_<timestamp>.jsonl` under `REPORTS_DIR`, which is
+Drive in Colab. Those are not in the copy-back list and so never reach the repo on their
+own. Decided: keep it that way - they are large and regenerable. The exception worth making
+by hand is the run a report actually cites, since a trace tied to a known commit is the
+evidence behind any claim about how the system answered.
+
+### I-32 - `expected_filings` is complete on the `quant` sheet, and B6 ranks nine companies
+
+All 40 rows now carry their filings. Twenty-two came from `reports/label_filings.csv`,
+which resolves ticker and calendar year against the `filings` table. Three could not:
+**B3, B6 and B7 carry no `expected_tickers`** because they ask about all ten companies, so
+their accessions come from the facts each question actually reads - `operating_income` for
+B3, `revenue` across both years for B6, `net_income` for B7.
+
+**B6 has eighteen accessions, not twenty.** Palantir listed in September 2020 and has no
+2017 filing (O-1), so "which company grew revenue fastest between 2017 and 2018" ranks
+nine companies while reading as though it ranks ten. A system that answers "of the ten
+companies" there is wrong about the corpus, and the gold answer should say nine.
+
+The eleven unsupported rows are marked `-`, but they are **not one kind of unsupported**:
+C2, C3, C4, C10 and C11 name something absent from the corpus, while C1, C5, C6, C7 and C8
+name a company-year whose filing exists and simply does not report the metric. If
+`expected_filings` means "where should the system have looked", the second group wants its
+accession and becomes a much better test - the system has to find the right document and
+still decline. Undecided.
+
+### I-33 - The 30/30 provenance result is circular, and must not be reported as retrieval
+
+Feeding the workbook's own params straight into `quant()` - bypassing the router - and
+comparing the cited `subject` accessions against `expected_filings` gives 30/30 exact over
+the answerable quant rows, 117 of 117 accessions.
+
+It is weaker than it looks. `expected_filings` came from `label_helper.py` resolving ticker
+and calendar year against the `filings` table; `quant()` resolves the same keys against
+`financial_facts`. Two code paths reading one database by the same keys agreed, which they
+would absent a bug. It would still have caught a fiscal-vs-calendar off-by-one, a bad
+ticker split on the multi-company rows, or the view branch disagreeing with the fact
+branch - B5's 20 and B6's 18 resolving exactly is real evidence the plumbing handles the
+awkward shapes. But **no retrieval happened**: the quantitative route is SQL and never
+touches Chroma, and the router was bypassed on purpose so a failure would be provenance
+and nothing else.
+
+One finding to carry into the harness: 117 subject accessions but **125 cited in total**.
+The extra eight are `source` and `entered` citations on restated figures - additional
+provenance, not errors. A scorer comparing *all* cited accessions against `expected_filings`
+would mark those rows wrong. Score on the `subject` role.
+
+Real retrieval accuracy needs the qualitative and hybrid sheets, which need their own
+`expected_filings` and a working index (O-17).
+
+### O-25 - A missing upstream file fails as a pandas traceback, not a message
+
+No stage checks that its inputs exist. Clearing Drive and running `load_sql.py` gives
+twenty lines of pandas internals ending in
+`FileNotFoundError: '/content/drive/MyDrive/capstone/data/filings_10k_10yr.csv'`, with
+nothing to say that `ingestion_pipeline.py` is what makes it. The dependency table is now
+in `README.md`, but a check at the top of each stage - input missing, name the stage that
+produces it, exit - is about ten lines across the six scripts and would turn every one of
+these into a one-line answer. Not done.
+
+### I-34 - The vector index that reported 6,986 and held about 840
+
+Written up on 2026-10-29 from the code comments in `path_a_embed.py`, which were citing
+"NOTES I-25" for an entry that did not exist - I-25 is the chunking finding. The incident
+is the reason `verify_index()` exists, so it belongs in the log rather than only in a
+docstring. Anything still pointing at I-25 for this means **I-34**.
+
+On 2026-10-12 a build reported success. `collection.count()` returned 6,986, matching the
+chunk count exactly, so every check passed. The HNSW index actually held about **840**
+vectors. Retrieval searched roughly 12% of the corpus, silently, for two weeks - returning
+plausible passages the whole time, because a vector search over a twelfth of the corpus
+still returns its nearest neighbours.
+
+Two things caused it, and the second is why the first went unnoticed:
+
+**`count()` reads the metadata segment, not the index.** Chroma records a row in SQLite as
+it goes and holds the HNSW index in memory, writing it on a sync threshold or a clean
+shutdown. The row count is therefore complete long before the vectors are, and no count can
+detect the gap.
+
+**The store was copied while live.** `path_a_embed.py` builds under `/content` and copies
+to Drive (I-15). Copying before `chroma.close()` captures complete metadata beside a
+near-empty vector index - and `count()` on the copy reads that complete metadata, so the
+copy looks finished too.
+
+The fix is two checks that only a real index can pass: embed a stored chunk and ask whether
+it comes back as its own nearest neighbour, and run a metadata-filtered query at all. Both
+are in `verify_index()`, which runs on the source and then again on the **copy**, because
+the source passing proves nothing about the copy. `close()` now happens before the copy.
+
+The operational rule that follows: **never resume onto a suspect collection.** Resuming
+trusts the same row count that is already wrong, so a half-built index stays half-built and
+keeps reporting success. Delete `data/chroma` and rebuild. `data/chroma.broken-20261025`
+and `data/chroma.partial-killed` are the quarantined remains, 204 MB and git-ignored;
+they can go once nobody wants the forensics.
+
+### I-35 - A cacheless rebuild reproduced every figure, and exactly one column drifted
+
+On 2026-10-29 the Drive copy was cleared completely - every derived file **and** all three
+SEC caches - and the pipeline re-run from scratch in Colab, re-downloading 96 filings, 51
+XBRL instances and 11 company fact sets. The result is the strongest reproducibility
+evidence the project has:
+
+| | |
+|---|---|
+| rows | 1,680, unchanged |
+| columns | 27, unchanged |
+| cells different | **35**, every one of them `sec_frame` |
+
+Every value, every provenance field - `value`, `value_as_reported`, `restated`, `derived`,
+`split_factor`, `source_accn`, `restated_in`, `component_accns`, `concept_used`,
+`tag_conflict` - came back identical from a fresh download. So did
+`filings_10k_10yr.csv`, `sections_index.csv` and `chunks_summary.csv`, which the Colab
+push did not even include because they were byte-for-byte the same. The pinning works:
+`START_YEAR`/`END_YEAR` and `AS_OF_DATE = 2026-09-21` make the corpus independent of when
+you run it.
+
+**`sec_frame` is the exception, and cannot be pinned.** It is SEC's own calendar-frame
+label (`CY2024`, `CY2026Q2I`) attached to facts in `companyfacts`, assigned and revised on
+SEC's schedule rather than the filing's. 35 facts that carried a frame in the September
+download have none in the October one - the drift is only ever in that direction here, and
+it touches all ten companies. `AS_OF_DATE` filters facts by *filing* date and has no
+purchase on an annotation SEC edits afterwards.
+
+Nothing reads the column: `path_b_financials.py` writes it, `load_sql.py` gives it a column
+in the schema, and no query, view or script consults it. The drift is therefore cosmetic -
+but any future rebuild will show it as a diff, and it is worth knowing that is expected
+rather than a regression. If a clean diff ever matters more than the annotation, dropping
+`sec_frame` would make rebuilds bit-identical.
+
+*Method note.* A first attempt to compare the two versions with a pandas merge reported
+differences in six columns including 1,554 rows of `component_accns` - all artefacts of
+comparing missing values after `astype(str)`. `git diff` said 35 lines, which was correct.
+Comparing two CSVs cell by cell against the raw rows took five lines and no judgement; the
+dataframe comparison took longer and was wrong. Prefer the dumb comparison.
+
+### I-36 - The index check failed a healthy index, because it queried with the wrong vector
+
+The 2026-10-29 rebuild ended with `verify_index()` refusing the store:
+
+```
+self-retrieval : 10/12 chunks found themselves
+*** THE STORE IS NOT USABLE ***
+```
+
+That is almost certainly a false alarm, and the test had two defects that compound.
+
+**It queried with a vector that was never indexed.** Chunks are embedded whole -
+`vectors = embed(batch["text"].tolist(), TASK_DOC)` - and target 380 words, median 388,
+which is roughly 2,200 characters. The check embedded `doc[:1200]`: a prefix covering
+about half a median chunk. The resulting vector is not the chunk's vector, so "did the
+chunk come back" was really asking "is this chunk's first half still nearest to its own
+whole". For a chunk whose second half carries different content, it need not be.
+
+**It looked only three deep.** O-15 is that near-duplicate chunks crowd out the top-k -
+risk-factor boilerplate repeats almost verbatim across up to ten filings per company. A
+chunk's three nearest neighbours can easily be the same paragraph from adjacent years,
+leaving the chunk itself at rank four.
+
+Fixed: embed the whole chunk, look `SELF_RETRIEVAL_K = 20` deep, sample 40 instead of 12,
+and report the worst rank so a borderline result is readable rather than binary.
+
+**The threshold stays at 90%, deliberately.** The temptation after a red result is to
+loosen until it goes green, which is how the original incident would have been missed. The
+justification here is different: the test measured the wrong thing. It also keeps its
+teeth - an index holding 840 of 6,986 vectors fails this at roughly 1/12, nowhere near
+10/12, so the 2026-10-12 failure would still be caught loudly.
+
+What this does **not** establish is that the index is complete; only that the evidence for
+calling it broken was unsound. Re-running the fixed check is what settles it. If
+self-retrieval is still short of 90% with the whole chunk and twenty neighbours, the store
+really is incomplete and should be deleted and rebuilt - never resumed (I-34).
