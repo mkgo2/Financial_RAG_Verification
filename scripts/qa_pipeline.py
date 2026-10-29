@@ -220,10 +220,17 @@ if LLM_BACKEND == "local":
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    # "auto" takes the dtype from the model config, and Qwen3 asks for bfloat16 - which a
+    # T4 (compute 7.5, the free Colab GPU) has no hardware support for. Left on auto there
+    # it either falls back to something very slow or dies on a single op, so ask the device
+    # rather than the config. An A100 or L4 answers yes and keeps bfloat16.
+    _dtype = "auto"
+    if torch.cuda.is_available() and not torch.cuda.is_bf16_supported():
+        _dtype = torch.float16
     _tok = AutoTokenizer.from_pretrained(LOCAL_LLM)
     _model = AutoModelForCausalLM.from_pretrained(
-        LOCAL_LLM, dtype="auto", device_map="auto" if torch.cuda.is_available() else None)
-    print(f"LLM: {LOCAL_LLM} on {_model.device}")
+        LOCAL_LLM, dtype=_dtype, device_map="auto" if torch.cuda.is_available() else None)
+    print(f"LLM: {LOCAL_LLM} on {_model.device} ({_dtype})")
 
     def llm(prompt, system="You are a precise financial analysis assistant.", max_tokens=None):
         messages = [{"role": "system", "content": system},
