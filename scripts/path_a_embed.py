@@ -257,23 +257,39 @@ def search(question, where=None, k=5):
     })
 
 
-def verify_index(collection, sample=12):
+SELF_RETRIEVAL_K = 20      # deep enough that near-duplicates cannot crowd a chunk out
+
+
+def verify_index(collection, sample=40):
     """Prove the VECTOR index is complete, not just the metadata segment.
 
-    I-25: `collection.count()` reads the metadata segment. On 2026-10-12 that said
+    I-34: `collection.count()` reads the metadata segment. On 2026-10-12 that said
     6,986 while the HNSW index held ~840, so the build reported success and retrieval
     silently searched 12% of the corpus for two weeks. count() cannot detect this.
     Two things only a real index can do: return a chunk as its own nearest neighbour,
     and answer a metadata-filtered query at all.
+
+    I-36: this test asks whether a chunk is PRESENT, so it must query with the chunk's
+    own vector and look deep enough to find it. The first version did neither. It
+    embedded `doc[:1200]` - a prefix of a chunk that targets 380 words, about 2,200
+    characters - so the query vector was never the one that was indexed; and it looked
+    only at `n_results=3`, which O-15's near-duplicate risk factors fill with the same
+    paragraph from adjacent years. Together those failed a healthy index at 10/12. A
+    12%-complete index still fails this at around 1/12, so the check keeps its teeth.
     """
     problems = []
     docs = collection.get(limit=sample, include=["documents"])
-    hits = 0
+    hits, ranks = 0, []
     for cid, doc in zip(docs["ids"], docs["documents"]):
-        qv = embed([doc[:1200]], TASK_DOC)[0]
-        res = collection.query(query_embeddings=[qv], n_results=3)
-        hits += cid in res["ids"][0]
-    print(f"  self-retrieval : {hits}/{len(docs['ids'])} chunks found themselves")
+        qv = embed([doc], TASK_DOC)[0]          # the WHOLE chunk, as it was indexed
+        res = collection.query(query_embeddings=[qv], n_results=SELF_RETRIEVAL_K)
+        got = res["ids"][0]
+        if cid in got:
+            hits += 1
+            ranks.append(got.index(cid) + 1)
+    worst = f", worst rank {max(ranks)}" if ranks else ""
+    print(f"  self-retrieval : {hits}/{len(docs['ids'])} chunks found themselves "
+          f"within top {SELF_RETRIEVAL_K}{worst}")
     if hits < len(docs["ids"]) * 0.9:
         problems.append(f"only {hits}/{len(docs['ids'])} chunks are in the vector index")
 
@@ -296,7 +312,7 @@ if collection.count() == len(chunks):
             print(f"  - {p}")
         raise SystemExit(
             "Delete the collection and rebuild; do NOT resume, because resume trusts "
-            "the same row count that is already wrong. See NOTES I-25.")
+            "the same row count that is already wrong. See NOTES I-34.")
     print("  index verified\n")
     for question, where in SMOKE_TESTS:
         print(f"\nQ: {question}   filter={where}")
@@ -311,7 +327,7 @@ copy the finished folder afterwards.
 """
 
 if IN_COLAB and collection.count() == len(chunks):
-    # I-25: close() BEFORE copying. Chroma holds the HNSW index in memory and writes it
+    # I-34: close() BEFORE copying. Chroma holds the HNSW index in memory and writes it
     # on a sync threshold or a clean shutdown; the sqlite file is written as it goes.
     # Copying a live store therefore captures complete metadata beside a near-empty
     # vector index - which is exactly what happened on 2026-10-12, and `count()` reads
@@ -334,5 +350,5 @@ if IN_COLAB and collection.count() == len(chunks):
         print("\n*** THE COPY ON DRIVE IS NOT USABLE ***")
         for p in problems:
             print(f"  - {p}")
-        raise SystemExit("Do not use this store. Re-run; see NOTES I-25.")
+        raise SystemExit("Do not use this store. Re-run; see NOTES I-34.")
     print(f"  copy verified - {copied.count():,} chunks, index complete")
