@@ -2049,7 +2049,14 @@ Note which questions it hits. Q1 (NVIDIA 2024) and Q3 (Micron 2022-2024) were fi
 (Oracle, no years given) had the router fill 2016-2025 itself and did **not** route
 unsupported. It is the year written *in the question text* that triggers it.
 
-Fixed in the router prompt, by making the range a fact rather than a claim:
+**Correction, same day.** I first attributed this to the router prompt. That was wrong,
+and the user caught it: the prompt was byte-identical between the run where this question
+routed correctly and the run where it did not - only the dtype changed (I-37). The prompt
+rule below is harmless and may help, but the cause is float16 degrading the model's
+reasoning, and I-41 records a second failure of the same kind on a *metric* rather than a
+year, which no amount of year wording would have touched.
+
+Added to the router prompt anyway, making the range a fact rather than a claim:
 
 > The year range above is a FACT about this database, not a prediction. Every year in it
 > is present, including the most recent one, whose 10-Ks were filed the following year.
@@ -2063,3 +2070,105 @@ alike. The distinction has to come from the label, not the model.
 
 It also sets a standing trap for the corpus: every year the window advances, the newest
 year is one the model has never seen, and this reappears unless the prompt keeps saying so.
+
+### I-40 - The query encoder was holding 1.3 GB to embed one sentence
+
+`qa_pipeline.py` loaded BGE-large onto the GPU, used it once per question -
+`encoder.encode([QUERY_PREFIX + question])`, a single short string - and then left it
+resident for the whole run, holding about 1.3 GB that the local model needed for
+attention. On the CPU that call costs tens of milliseconds and returns the same vectors.
+
+It now goes to the CPU by default whenever a local LLM shares the card, overridable with
+`CAPSTONE_EMBED_DEVICE`. On a T4 that takes the worst observed case from 13.31 GB to
+12.01 GB of 14.56, which is the difference between the OOM in I-37 and fitting. It does
+not touch `path_a_embed.py`, which has its own encoder and genuinely needs the GPU for
+6,986 chunks.
+
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` is also set before torch is imported,
+as the OOM message itself suggests: it lets the allocator grow a segment instead of
+needing one contiguous 3 GB block beside 8 GB of weights.
+
+`CAPSTONE_DTYPE` now overrides the dtype choice, because after I-37 the sm_75 default is
+float16 and I-39 showed that is the wrong trade for reasoning quality. On a T4 the right
+configuration is bfloat16 with a shorter prompt; the guard's automatic answer is only a
+default.
+
+### I-41 - The router declines questions whose parameters it has just validated
+
+Two instances, one week apart in shape but identical in kind:
+
+```
+Q: How much did AMD's revenue increase between 2020 and 2025?
+   unsupported | "Revenue data for AMD between 2020 and 2025 is not available"
+
+Q: AMD Liabilities in 2016?
+   unsupported | "Liabilities is not a stored or computed metric in the system."
+```
+
+`liabilities` is in the router's own prompt - the last of the eighteen stored metrics -
+and the model **extracted it correctly** as `metric=liabilities` before declaring it does
+not exist. AMD liabilities 2016 is in the table at 2,844,000,000. The first case is the
+same move against the year range, quoting "2016-2025" while calling 2025 outside it.
+
+I-39 attributed that first case to the router prompt and added a rule saying the year range
+is a fact. **That attribution was wrong** - the prompt was byte-identical between the run
+where the AMD question routed correctly and the run where it did not; only the dtype
+changed. The prompt rule is harmless and may help, but it was not the cause, and a second
+failure on a *metric* rather than a year shows the problem is not about years at all. What
+these share is a model asserting the negation of a list it was given in the same prompt.
+
+Prompt wording cannot be relied on to fix that. The closed-set validation already in
+`route()` asks whether the FIELDS are legal; this adds a check on whether the ROUTE is
+consistent with them. It overrides "unsupported" only when the model's stated grounds are
+demonstrably false, and it is deliberately narrow - it requires
+
+- a **named, valid company**, so an out-of-corpus one is never rescued, whether its ticker
+  was dropped by validation or never named at all;
+- a **real metric**, so "stock price" still declines;
+- **years inside the window**, so a forecast or a pre-2016 year still declines.
+
+`route_raw` keeps the model's own answer beside the corrected one, so router accuracy stays
+measurable before the correction as well as after - the evaluation should report both.
+`CAPSTONE_ROUTE_GUARD=0` turns it off entirely.
+
+Nine cases checked by feeding canned router JSON through `route()` with no LLM involved:
+the two real failures and a wrongly-declined narrative question are corrected; Tesla with
+no ticker, Tesla with an unheld ticker, a 2027 forecast, a stock-price metric, a 2015 year
+and a question naming no company are all left declining. With the guard off, zero
+overrides.
+
+What it does not do is make the router right. A false "unsupported" on an answerable
+question is still the most damaging error this system makes, and the guard only catches the
+subset where the model contradicts its own extraction. One that declines *and* extracts
+nothing is indistinguishable from a correct refusal, and confidence does not separate them
+either (I-39).
+
+### I-42 - A flag and the object it controls were set together, so one could not be changed
+
+Turning the reranker on inside a notebook holding this code as cells gave:
+
+```
+AttributeError: 'NoneType' object has no attribute 'predict'
+```
+
+`USE_RERANKER` and `reranker` were both set at import:
+
+```python
+reranker = None
+if USE_RERANKER:
+    reranker = CrossEncoder(RERANK_MODEL)
+```
+
+so setting `USE_RERANKER = True` afterwards left `reranker` at None, and `retrieve()` -
+which reads both as globals at call time - went straight into `None.predict`. The flag
+said yes and the object did not exist.
+
+The reranker now loads on first use through `get_reranker()`, and `retrieve()` calls that
+rather than the global. The flag alone is sufficient, whenever it is set, and the 1.1 GB of
+weights is still never fetched for a run that does not rerank.
+
+The general shape is worth remembering: a flag and the thing it switches on must not be
+two separate pieces of state that can disagree. Either derive the behaviour from the object
+(`if reranker is not None`) or make the flag able to produce it, which is what this does.
+Reading the configuration at call time - which `TOP_K`, `MAX_PER_FILING` and the rest now
+do - is only half the job if the expensive object behind it was still built once at import.

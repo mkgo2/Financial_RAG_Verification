@@ -120,6 +120,9 @@ WINDOW = (2016, 2025)  # calendar years covered by the corpus (D-13)
 # raw values in order, so the question -> route -> SQL/vector -> answer chain can be read
 # off the terminal instead of inferred. Off by default: eval runs must stay quiet.
 TRACE = os.environ.get("CAPSTONE_TRACE", "0") == "1"
+# I-41: override an "unsupported" whose stated grounds are false. Off measures the
+# router's own accuracy; on measures the system's.
+ROUTE_GUARD = os.environ.get("CAPSTONE_ROUTE_GUARD", "1") == "1"
 
 
 def trace(where, label, value=None, limit=2000):
@@ -162,12 +165,36 @@ collection = chromadb.PersistentClient(path=CHROMA_DIR).get_collection(COLLECTIO
 EMBED_MODEL = collection.metadata["model"]
 QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
                 if "bge" in EMBED_MODEL else "")
-encoder = SentenceTransformer(EMBED_MODEL)
+# The encoder embeds ONE short query per question and is then idle, but on CUDA it holds
+# ~1.3 GB for the rest of the run - memory the local LLM needs for attention. On CPU that
+# single call costs tens of milliseconds and the vectors are the same, so it goes to the
+# CPU by default whenever a local LLM will share the card (I-40).
+EMBED_DEVICE = os.environ.get("CAPSTONE_EMBED_DEVICE") or (
+    "cpu" if LLM_BACKEND == "local" else None)
+encoder = SentenceTransformer(EMBED_MODEL, device=EMBED_DEVICE)
+print(f"query encoder on {EMBED_DEVICE or 'auto'}")
 reranker = None
+
+
+def get_reranker():
+    """Load the cross-encoder on first use, not at import.
+
+    I-42: the flag and the object used to be set together at import, so turning the flag
+    on afterwards - which is what you do in a notebook holding this code as cells - left
+    `reranker` at None and retrieval died on `None.predict`. Loading here means the flag
+    alone is enough, whenever it is set, and the weights are never fetched for a run that
+    does not use them.
+    """
+    global reranker
+    if reranker is None:
+        from sentence_transformers import CrossEncoder
+        reranker = CrossEncoder(RERANK_MODEL)
+        print(f"reranker: {RERANK_MODEL} over {RERANK_CANDIDATES} candidates")
+    return reranker
+
+
 if USE_RERANKER:
-    from sentence_transformers import CrossEncoder
-    reranker = CrossEncoder(RERANK_MODEL)
-    print(f"reranker: {RERANK_MODEL} over {RERANK_CANDIDATES} candidates")
+    get_reranker()
 
 TICKERS = [r["ticker"] for r in conn.execute("SELECT ticker FROM companies ORDER BY ticker")]
 METRICS = {r["metric"]: dict(r) for r in conn.execute("SELECT * FROM metrics")}
@@ -233,6 +260,10 @@ def _cache_put(model, system, prompt, reply):
 
 
 if LLM_BACKEND == "local":
+    # Must be set before the first CUDA allocation. Lets the allocator grow a segment
+    # instead of hunting for one contiguous block, which is what fails when a single
+    # attention tensor wants 3 GB beside 8 GB of weights. The OOM message suggests it.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -245,9 +276,22 @@ if LLM_BACKEND == "local":
     # attention matrix, which asked for 3.11 GiB inside one layer and exhausted a 14.56 GiB
     # card on the first hybrid question. Ask for the compute capability instead - bfloat16
     # is native from sm_80 (A100, L4) onward and emulated below it.
-    _dtype = "auto"
-    if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:
+    # I-39: float16 is NOT a safe default for this model. Qwen3 is released in bfloat16,
+    # and in float16 - 5 exponent bits, max 65504 - attention logits saturate, so the
+    # model reasons measurably worse while nothing crashes. On sm_75 bfloat16 costs the
+    # memory-efficient attention kernel instead, so the two are a real trade and the
+    # choice belongs to whoever is running it.
+    _want = os.environ.get("CAPSTONE_DTYPE", "").lower()
+    if _want in ("bfloat16", "bf16"):
+        _dtype = torch.bfloat16
+    elif _want in ("float16", "fp16", "half"):
         _dtype = torch.float16
+    elif _want in ("auto", ""):
+        _dtype = "auto"
+        if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:
+            _dtype = torch.float16
+    else:
+        raise SystemExit(f"CAPSTONE_DTYPE={_want!r}: use auto, bfloat16 or float16")
     _tok = AutoTokenizer.from_pretrained(LOCAL_LLM)
     _model = AutoModelForCausalLM.from_pretrained(
         LOCAL_LLM, dtype=_dtype, device_map="auto" if torch.cuda.is_available() else None)
@@ -418,6 +462,41 @@ def route(question):
     r["raw"] = last_raw.get("text", "")
     for y in ("start_year", "end_year"):
         r[y] = int(r[y]) if isinstance(r[y], (int, float, str)) and str(r[y]).isdigit() else None
+
+    # I-41: the router returns "unsupported" while every parameter it extracted is valid.
+    # "Liabilities is not a stored or computed metric in the system" - about a metric listed
+    # in its own prompt. "2025 is outside the available data range of 2016-2025" - which
+    # contradicts itself. The checks above ask whether the FIELDS are legal; this asks
+    # whether the ROUTE is consistent with them, and overrides only when the model's stated
+    # grounds for declining are demonstrably false.
+    #
+    # Deliberately narrow. It needs a named, valid company - so a question about an
+    # out-of-corpus one, where the ticker is dropped or never named, is never rescued; a
+    # real metric, so "stock price" still declines; and years inside the window, so a
+    # forecast still declines. `route_raw` keeps the model's own answer, because router
+    # accuracy has to be measurable before this correction as well as after.
+    r["route_raw"] = r["route"]
+    if ROUTE_GUARD and r["route"] == "unsupported":
+        named = (out or {}).get("tickers") or []
+        asked_metric = (out or {}).get("metric")
+        years = [y for y in (r["start_year"], r["end_year"]) if y is not None]
+        grounds_hold = (
+            not r["tickers"]                                  # no valid company named
+            or [t for t in named if t not in TICKERS]         # it named one we do not hold
+            or not r["metric"]                                # no real metric
+            or (asked_metric and asked_metric not in METRICS)  # it asked for an unreal one
+            or any(not WINDOW[0] <= y <= WINDOW[1] for y in years))
+        if not grounds_hold:
+            r["route"] = "qualitative" if r["section"] in ("risk_factors", "mda") else "quantitative"
+            trace("route", "ROUTE OVERRIDDEN - the stated grounds are false (I-41)",
+                  {"said": "unsupported", "because": r["reasoning"],
+                   "but": {"metric": r["metric"], "tickers": r["tickers"],
+                           "years": years or "none given"},
+                   "routed": r["route"]})
+            r["reasoning"] = (f"router said unsupported - \"{r['reasoning']}\" - but the "
+                              f"metric, company and years it extracted are all valid, so "
+                              f"that reason does not hold (I-41)")
+
     trace("route", "params AFTER closed-set validation (what the paths actually get)",
           {k: v for k, v in r.items() if k != "raw"})
     return r
@@ -688,7 +767,7 @@ def retrieve(question, params, k=None):
     if USE_RERANKER and order:
         # The cross-encoder sees question and passage together; dense order only got us a
         # shortlist. Scores are logits - higher is better, and not comparable to distance.
-        scores = reranker.predict([[question, d] for d in res["documents"][0]]).tolist()
+        scores = get_reranker().predict([[question, d] for d in res["documents"][0]]).tolist()
         order = sorted(order, key=lambda i: -scores[i])
         moved = sum(1 for new_i, old_i in enumerate(order) if new_i != old_i)
         trace("retrieve", f"reranked {len(order)} candidates with {RERANK_MODEL} - "
