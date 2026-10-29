@@ -1284,11 +1284,20 @@ the diluted share count only in filings from 2025 and 2026 - exactly what the fo
 `source_accn` says. The same pool shows the 20:1 split from both sides: 2020 EPS is 58.61 in
 filings up to 2022 and 2.93 in the one filed 2023-02-03; 2021 is 112.20, then 5.61.
 
-*Most likely cause, untested:* `companyfacts` carries only **undimensioned** facts, and
-Alphabet reports weighted-average shares by share class (A / B / C). If the consolidated
-total was tagged only with a class axis, companyfacts drops it. Settling this needs the
-filing's own XBRL instance, and the instance cache (51 files, sampled) has no Alphabet
-2022. Not fixed; it changes four values' provenance, no value - **except** that GOOGL 2016
+*Cause, now confirmed (2026-10-28).* The hypothesis was right. Read straight out of
+Alphabet's own cached XBRL instances, every `EarningsPerShareDiluted` fact in the FY2016
+and FY2017 10-Ks carries `StatementClassOfStockAxis` - there is no undimensioned one:
+
+| filing | undimensioned EPS | dimensional EPS |
+|---|---|---|
+| FY2016 10-K `0001652044-17-000008` | **none** | 20.57 / 24.34 / 22.84 / 27.85 |
+| FY2017 10-K `0001652044-18-000007` | **none** | 24.34 / 22.84 / 27.85 / 18.00 |
+| FY2018 10-K `0001652044-19-000004` | 27.85 / 18.00 / 43.70 | the same, also tagged |
+
+The FY2018 10-K is where Alphabet began tagging the consolidated figure *both* ways, which
+is exactly where `companyfacts` starts carrying it (filed 2019-02-05). `companyfacts` drops
+dimensional facts, so the figure exists in the document and not in the API. The two
+`diluted_shares` nulls (2022, 2023) are presumed the same; their instances are not cached. Not fixed; it changes four values' provenance, no value - **except** that GOOGL 2016
 and 2017 EPS have no `value_as_reported` at all, so the database cannot show what those
 filings printed (27.85 and 18.00). `value` is 1.3925 and 0.90, the 20:1-adjusted basis,
 which appears in no document ever filed. That is B10's trap without B10's fallback: for
@@ -1552,3 +1561,111 @@ fact pool a 10-K files includes Q4 figures sharing the fiscal year's end date, s
 like 61 -> -19 -> -33 when the annual series is 43 -> -33 -> -33. Filtering durations to
 300-400 days, as `tag_facts` already does, gives 1,242 unchanged / 62 changed once /
 1 changed twice.
+
+## Step 18 - Scope and the as-reported gaps (2026-10-28)
+
+### O-24 - An automatic citation check is future scope, not this phase
+
+D-44 argued that checking a numeric citation - does the cited filing actually contain the
+figure? - is an eval result with teeth, needing no labels and no API key. D-46 built the
+citations and the check was run once, by hand, over all 24 metrics and 2,256 figures: no
+citation without a real accession, and every one of the 1,511 plain tagged facts verified
+against its source.
+
+That was a one-off script, not a repo check. Making it permanent - a fourth ground-truth
+level in `path_b_financials.py`, or a step in the eval harness, that fails loudly when a
+citation stops resolving - is **deliberately out of scope for this phase**. Recorded here
+so it is a decision rather than an oversight. The one-off result stands as evidence for
+the write-up; what is missing is the regression guard.
+
+### I-28 - Four of the eleven as-reported nulls are tag gaps, and two are not
+
+Each of the 11 facts with no `value_as_reported` was checked against its own filing's
+cached XBRL instance (NOTES I-26 lists why the column matters). They are not one problem:
+
+| fact | what its own filing tags | fillable? |
+|---|---|---|
+| AMZN 2017 capex | `PaymentsForProceedsFromProductiveAssets` = 11,955,000,000 | **yes** - exact, one tag to map |
+| NVDA 2019 long-term debt | `LongTermDebt` = 1,991,000,000 | **yes** - exact, but see below |
+| GOOGL 2016 / 2017 EPS | `EarningsPerShareDiluted`, dimensional only (O-22) | yes, but needs an axis rule |
+| GOOGL 2022 / 2023 diluted shares | instance not cached | unknown |
+| ORCL 2016 / 2017 cost of revenue | different extension tags (below) | not mechanically |
+| ORCL 2016 / 2017 gross profit | derived from the two above | follows them |
+| META 2021 long-term debt | nothing - Meta had no long-term debt | **genuine**, leave it |
+
+`PaymentsForProceedsFromProductiveAssets` is a *net* concept ("payments for (proceeds
+from)") where the mapped `PaymentsToAcquireProductiveAssets` is gross. Amazon uses it as
+its capex line and the value matches to the dollar, so mapping it is right for Amazon -
+but it is the kind of tag that could mean something else elsewhere, so it goes last in the
+priority list where it is reached only when nothing above it is present.
+
+The NVDA case needs the same care for a different reason. `LongTermDebt` is total debt,
+current portion included; `LongTermDebtNoncurrent` is not. They are equal in FY2020
+because NVIDIA had no current portion that year. Adding `LongTermDebt` as a lowest-priority
+fallback fills this cell exactly, and the identity checks in section 6 would catch a year
+where the two diverge - but it is a change of meaning, not just of name.
+
+**Oracle is not a tag rename.** The FY2017 10-K splits its cloud cost line three ways
+(`CloudSoftwareAsServiceExpenses` 1,285M, `CloudPlatformAsServiceAndInfrastructureAsService
+Expenses` 678M, plus `CostOfServices` 2,801M, `CostOfServicesMaintenanceCosts` 1,052M and
+`HardwareExpenses` 1,653M). The configured parts expect the later shape, a single
+`CloudServicesAndLicenseSupportExpenses`, which the FY2018 10-K does use. Summing the
+FY2017 names gives **7,469M** against the 7,452M we store from a later filing - a 17M gap
+that is a reclassification, not an error. So the as-reported value is recoverable, it would
+correctly set `restated = True`, and it needs the printed income statement read to confirm
+which lines belong. Not a mechanical fix.
+
+*Method note, worth keeping.* Searching for combinations of tags that sum to the target was
+a dead end: for Oracle FY2017 it returned **eleven** matches, including
+`IncomeTaxReconciliation... + InterestExpense + AllocatedShareBasedCompensation... +
+OperatingLeasesRentExpenseNet`. With two dozen candidate values, something will always add
+up. The tags have to come from the statement, not from arithmetic.
+
+### D-49 - What the corpus cannot answer, and why - a stated limitation of the report
+
+Agreed on 2026-10-28: the coverage gaps go in the final report as a known limitation, not
+as something to fix. The numbers, measured rather than estimated:
+
+| | cells |
+|---|---|
+| possible (18 fact metrics x 96 filings) | 1,728 |
+| carrying a value | **1,680** (97.2%) |
+| carrying a value but no `value_as_reported` | 11 (0.65%) |
+| `value` null | **0** |
+
+Of the 48 cells with no fact at all, each was checked against its own filing's cached XBRL
+instance:
+
+| | cells | meaning |
+|---|---|---|
+| tagged, but **dimensionally** | **3** | the figure is in the filing; `companyfacts` drops it |
+| not tagged at all | 22 | the company genuinely does not report it |
+| instance not cached | 23 | unverified - needs the other 45 instances |
+
+The 22 are facts about the companies, not defects: Meta carries no inventory, Palantir
+neither inventory nor long-term debt, and Amazon reports "Technology and content" where
+the taxonomy expects research and development. The 3 are Alphabet's diluted share counts
+for 2016-2018, tagged under `StatementClassOfStockAxis` (O-22).
+
+**The claim that holds, and the one that does not.** The database is *incomplete*, never
+*incorrect*, and that is structural rather than lucky. An undimensioned XBRL fact is the
+consolidated total by definition; dimensions only ever narrow a fact, to a share class, a
+segment, a geography. Reading only undimensioned facts therefore cannot mistake a segment
+figure for a company total - the failure mode is silence. Reading the instances directly
+and taking any matching tag, which is the obvious "more complete" alternative, is what
+would introduce wrong numbers. This is worth stating positively in the report: the source
+choice is a safety property.
+
+What cannot be claimed is that all 48 are understood. 23 are unverified, and verifying
+them means caching the remaining 45 XBRL instances. The report should say 3 confirmed and
+23 unchecked, not round it to "a handful".
+
+This refines **O-12**, which said the remaining gaps were genuine absences. Mostly true -
+but not for Alphabet's share counts, which are in the document and out of the API.
+
+*It does not damage the evaluation.* C5 ("Google's diluted share count in 2019") is already
+written as unsupported, and its `test` column already says "per share class pre-2022
+(O-12); do not sum or guess a class". That is right for a reason deeper than our pipeline:
+Alphabet's FY2016 computation shows 345,131 / 48,859 / 353,575 shares across the three
+classes, which do not combine into a consolidated figure by any naive route. A system that
+summed them would be wrong about Alphabet, not merely about our tables.
