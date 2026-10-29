@@ -1934,3 +1934,73 @@ What this does **not** establish is that the index is complete; only that the ev
 calling it broken was unsound. Re-running the fixed check is what settles it. If
 self-retrieval is still short of 90% with the whole chunk and twenty neighbours, the store
 really is incomplete and should be deleted and rebuilt - never resumed (I-34).
+
+### I-37 - `is_bf16_supported()` says yes on a T4, and that is how the GPU ran out of memory
+
+The first end-to-end run on Colab answered four questions and then died:
+
+```
+torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 3.11 GiB.
+GPU 0 has a total capacity of 14.56 GiB of which 1.90 GiB is free.
+```
+
+A 3.11 GiB allocation inside `scaled_dot_product_attention` is a **materialised attention
+matrix**, and no modern kernel makes one - flash and memory-efficient SDPA stream it in
+tiles. The arithmetic names the prompt exactly: 3.11 GiB / 2 bytes / 32 query heads = 52M
+elements per head, and the square root of that is ~7,220 tokens.
+
+The chain, from the bottom:
+
+1. On sm_75 (T4) PyTorch has **no** flash kernel and no memory-efficient kernel for
+   **bfloat16**, so SDPA falls back to the maths implementation, which builds the whole
+   B x H x S x S tensor.
+2. The model was in bfloat16 because the I-30 guard did not fire.
+3. The guard did not fire because **`torch.cuda.is_bf16_supported()` returns True on a
+   T4** - it counts EMULATED bfloat16 as supported.
+
+So the predicate was the bug. It now asks the hardware directly:
+
+```python
+if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:
+    _dtype = torch.float16
+```
+
+bfloat16 is native from sm_80 (A100) and sm_89 (L4) onward, emulated below. In float16 the
+memory-efficient kernel is available on sm_75, the 3.1 GB line disappears, and the budget
+goes from 13.3 GB to about 10 GB on a 14.56 GB card.
+
+Two things worth keeping straight. The guard, as written in I-30, was a **no-op** - before
+it the line read `dtype="auto"` and with it the value stayed `"auto"`, so it changed
+nothing and caused nothing. And the reason this never appeared before is that it could
+not: there was no vector index until 2026-10-29, so `qa_pipeline.py` had never started.
+Questions 1-3 are quantitative and carry no passages; question 4 retrieved two; question 5
+was the first **hybrid** one ever to reach synthesis, and the first prompt long enough to
+matter. The failure was waiting for the first long prompt, not for any change.
+
+### I-38 - The per-filing cap starves a narrowed query, and the knobs are now environment variables
+
+Question 4 of that run - "Why did Micron's gross margin fall in 2023?" - retrieved **2 of
+19 candidates, every one of them from the same filing**, and the trace shows seventeen
+dropped as "per-filing cap". The router had already narrowed to MU and 2023, so there was
+only one filing to draw from; the cap then threw away the rest and left four of the six
+`TOP_K` slots empty. The answer was written from two passages where six were available.
+
+That is the opposite of what O-15 wanted. The cap exists for a broad question, where one
+company's near-identical risk factors would otherwise fill every slot. Once a metadata
+filter has reduced the pool to a single document, there is no diversity left to protect
+and the cap only shortens the context.
+
+`MAX_PER_FILING` now defaults to **0, meaning no cap** (user's decision, 2026-10-29). The
+mechanism stays, so O-15's protection is one environment variable away if a broad question
+turns out to need it.
+
+While there: `TOP_K`, `RETRIEVE_K`, `MAX_PER_FILING` and `PASSAGE_CHARS` all read from the
+environment, which makes them sweepable without editing code and gives a direct lever on
+prompt length if memory is tight. And `retrieve()` no longer takes `k=TOP_K` as a default
+argument - Python evaluates that once at import, so reassigning `qa.TOP_K` in a notebook
+changed the module attribute and nothing else, failing silently. It reads `TOP_K` at call
+time now.
+
+Note that these two changes push in opposite directions on memory: removing the cap makes
+a narrowed query use all six slots instead of two, which lengthens the prompt, while
+float16 removes the materialised attention matrix. The float16 saving is much the larger.

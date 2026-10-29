@@ -90,9 +90,16 @@ GEMINI_RETRIES = 4     # on 429/503 only; a 400 is a bug, not a wait
 GEMINI_BACKOFF = 8.0   # seconds, doubling: 8, 16, 32, 64 - covers an RPM window
 MAX_NEW_TOKENS = 700
 
-TOP_K          = 6     # passages handed to synthesis
-RETRIEVE_K     = 30    # fetched before the diversity cap below
-MAX_PER_FILING = 2     # O-15: without this, one company's boilerplate fills every slot
+# Tunable from the environment so a sweep needs no edit (and so TOP_K is no longer a
+# frozen default argument - see retrieve()).
+TOP_K      = int(os.environ.get("CAPSTONE_TOP_K", "6"))        # passages into synthesis
+RETRIEVE_K = int(os.environ.get("CAPSTONE_RETRIEVE_K", "30"))  # fetched before the cap
+
+# O-15 was that one company's boilerplate can fill every slot, and the cap was the answer.
+# It costs more than it saves once the router has already narrowed to a single filing:
+# there every candidate is from that filing, so the cap drops them and leaves most of
+# TOP_K unused - 2 passages where 6 were available. 0 means no cap (I-38).
+MAX_PER_FILING = int(os.environ.get("CAPSTONE_MAX_PER_FILING", "0"))
 
 # Reranking: a cross-encoder reads the question and the passage TOGETHER, so it judges
 # relevance directly instead of comparing two independently-made vectors. Slower per
@@ -101,7 +108,8 @@ MAX_PER_FILING = 2     # O-15: without this, one company's boilerplate fills eve
 USE_RERANKER      = os.environ.get("CAPSTONE_RERANK", "0") == "1"
 RERANK_MODEL      = "BAAI/bge-reranker-base"
 RERANK_CANDIDATES = 50    # fetched from Chroma when reranking, instead of RETRIEVE_K
-PASSAGE_CHARS  = 3700  # per-passage ceiling in the synthesis prompt. Above the longest
+PASSAGE_CHARS  = int(os.environ.get("CAPSTONE_PASSAGE_CHARS", "3700"))
+                       # per-passage ceiling in the synthesis prompt. Above the longest
                        # chunk (3,626 chars), so it guards against a pathological chunk
                        # without trimming a normal one - D-26.
 
@@ -229,11 +237,16 @@ if LLM_BACKEND == "local":
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     # "auto" takes the dtype from the model config, and Qwen3 asks for bfloat16 - which a
-    # T4 (compute 7.5, the free Colab GPU) has no hardware support for. Left on auto there
-    # it either falls back to something very slow or dies on a single op, so ask the device
-    # rather than the config. An A100 or L4 answers yes and keeps bfloat16.
+    # T4 (compute 7.5, the free Colab GPU) has no hardware support for.
+    #
+    # I-37: `torch.cuda.is_bf16_supported()` answers **True** on a T4, because it counts
+    # EMULATED bfloat16. Emulation costs far more than it saves: sm_75 then loses the
+    # memory-efficient attention kernels and SDPA falls back to materialising the whole
+    # attention matrix, which asked for 3.11 GiB inside one layer and exhausted a 14.56 GiB
+    # card on the first hybrid question. Ask for the compute capability instead - bfloat16
+    # is native from sm_80 (A100, L4) onward and emulated below it.
     _dtype = "auto"
-    if torch.cuda.is_available() and not torch.cuda.is_bf16_supported():
+    if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:
         _dtype = torch.float16
     _tok = AutoTokenizer.from_pretrained(LOCAL_LLM)
     _model = AutoModelForCausalLM.from_pretrained(
@@ -640,7 +653,10 @@ Fetching more than needed and capping per filing is what turns five copies into 
 different sources.
 """
 
-def retrieve(question, params, k=TOP_K):
+def retrieve(question, params, k=None):
+    # Read at call time, not bound as a default argument: `k=TOP_K` froze the value at
+    # import, so reassigning qa.TOP_K from a notebook silently did nothing (I-38).
+    k = k or TOP_K
     where = []
     if params["tickers"]:
         where.append({"ticker": {"$in": params["tickers"]}})
@@ -685,7 +701,8 @@ def retrieve(question, params, k=TOP_K):
                    calendar_year=meta["calendar_year"], section=meta["section"],
                    accession_number=acc, distance=round(dist, 3),
                    doc_url=meta["doc_url"], text=doc)
-        kept = len(hits) < k and per_filing.get(acc, 0) < MAX_PER_FILING
+        under_cap = not MAX_PER_FILING or per_filing.get(acc, 0) < MAX_PER_FILING
+        kept = len(hits) < k and under_cap
         # Every candidate is recorded with the reason it did or did not survive, so a
         # retrieval failure can be read off the trace instead of guessed at.
         candidates.append(dict(rank=rank, dense_rank=i + 1, chunk_id=cid,
@@ -696,15 +713,15 @@ def retrieve(question, params, k=TOP_K):
                                              else None),
                                kept=kept,
                                dropped="" if kept else
-                               ("per-filing cap" if per_filing.get(acc, 0) >= MAX_PER_FILING
-                                else "below top_k")))
+                               ("per-filing cap" if not under_cap else "below top_k")))
         if kept:
             per_filing[acc] = per_filing.get(acc, 0) + 1
             hits.append(hit)
     if TRACE:
         trace("retrieve",
               f"diversity cap walk - {len(candidates)} candidates in distance order, "
-              f"max {MAX_PER_FILING} per filing, stop at {k}")
+              + (f"max {MAX_PER_FILING} per filing, " if MAX_PER_FILING else "no cap, ")
+              + f"stop at {k}")
         print(f"  {'#':>3} {'dense':>6} {'dist':>6} {'score':>7} {'ticker':<7}{'FY':<6}"
               f"{'section':<14}{'accession':<22}{'kept':<6}why")
         for c in candidates:

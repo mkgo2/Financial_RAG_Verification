@@ -166,12 +166,17 @@ never re-read, so a change needs a runtime restart:
 | `CAPSTONE_CHROMA`, `CAPSTONE_COLLECTION` | derived | point at another index |
 | `CAPSTONE_NO_CACHE` | `0` | bypass the stored LLM replies |
 
-The retrieval knobs - `TOP_K`, `RETRIEVE_K`, `MAX_PER_FILING`, `RERANK_CANDIDATES`,
-`PASSAGE_CHARS` - are plain constants. With the module imported, reassigning them works for
-all but one: `TOP_K` is bound as a default argument (`def retrieve(question, params,
-k=TOP_K)`), evaluated once at import, so `qa.TOP_K = 10` changes nothing and fails
-silently. Pass `k` explicitly, or promote the five to environment variables before using
-them in a sweep.
+The retrieval knobs read from the environment too, so a sweep needs no edit:
+
+| variable | default | |
+|---|---|---|
+| `CAPSTONE_TOP_K` | `6` | passages handed to synthesis |
+| `CAPSTONE_RETRIEVE_K` | `30` | candidates fetched from Chroma |
+| `CAPSTONE_MAX_PER_FILING` | `0` | **no cap**; set it to cap passages per filing (I-38) |
+| `CAPSTONE_PASSAGE_CHARS` | `3700` | per-passage ceiling in the prompt |
+
+`CAPSTONE_PASSAGE_CHARS` and `CAPSTONE_TOP_K` are also the levers on prompt length if the
+GPU runs short - lowering either shortens the synthesis prompt directly.
 
 ## Conventions worth knowing
 
