@@ -45,7 +45,13 @@ downloading anything: **File -> Open notebook -> GitHub tab ->**
 
 The split it relies on is **code on `/content`, data on Drive**. The notebook's first cell
 clones this repo to `/content/capstone-code` (400 KB, a few seconds) or pulls if it is
-already there, and prints the commit so a result can be traced to a revision. The scripts
+already there, and prints the commit so a result can be traced to a revision.
+
+Because the repo is private, that clone needs a token: Colab Secrets (key icon) -> a
+secret named `GH_TOKEN` holding a classic token with `repo` scope, with notebook access
+switched on. Without it the clone fails as a bare `exit status 128`. The notebook uses
+the token for the one call and then resets the remote to the plain URL, so it is not left
+sitting in `.git/config`. The scripts
 then put every output under `MyDrive/capstone`, because in Colab they set `ROOT` to that
 path outright rather than deriving it from where the script sits - which is what lets the
 code live on disposable local disk while the 320 MB SEC cache survives a runtime reset.
