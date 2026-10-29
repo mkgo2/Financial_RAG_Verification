@@ -20,6 +20,7 @@ anything; add to it when you change something.
 | `reports/` | run logs and evaluation output (`embed_log.csv`, ...) | |
 | `analysis/` | cost model and cost analysis (xlsx, docx) | reviewed in NOTES Step 2 |
 | `docs/` | proposal PDF, earlier session handoffs | historical context |
+| `notebooks/` | `capstone_colab.ipynb`, the Colab runner | opens from GitHub; see below |
 
 ## Run order
 
@@ -35,6 +36,28 @@ python scripts/path_a_embed.py         # chunks -> data/chroma/   (needs GEMINI_
 Each script only needs the ones above it. Steps 1 and 4 fetch from SEC and cache under
 `data/cache/`, so re-runs are offline. Scripts can be run from anywhere; they locate the
 repo root themselves, and in Colab they mount Drive and use `MyDrive/capstone` instead.
+
+## Running it on Colab
+
+`notebooks/capstone_colab.ipynb` runs the whole pipeline on a Colab GPU. Open it without
+downloading anything: **File -> Open notebook -> GitHub tab ->**
+`mkgo2/Financial_RAG_Verification`.
+
+The split it relies on is **code on `/content`, data on Drive**. The notebook's first cell
+clones this repo to `/content/capstone-code` (400 KB, a few seconds) or pulls if it is
+already there, and prints the commit so a result can be traced to a revision. The scripts
+then put every output under `MyDrive/capstone`, because in Colab they set `ROOT` to that
+path outright rather than deriving it from where the script sits - which is what lets the
+code live on disposable local disk while the 320 MB SEC cache survives a runtime reset.
+
+Do not clone the repo into Drive. SQLite and Chroma files built on a Drive mount come out
+empty (NOTES I-15), which is why `load_sql.py` and `path_a_embed.py` build under
+`/content` and copy afterwards.
+
+Outputs land on Drive, which is not the repo, so the notebook has a cell that copies the
+*tracked* CSVs back into the clone before committing. Pushing from Colab needs a token in
+Colab Secrets as `GH_TOKEN`; never paste one into a cell, because it is then saved in the
+notebook and committed with it.
 
 ## Conventions worth knowing
 
