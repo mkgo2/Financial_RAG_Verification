@@ -34,12 +34,20 @@ import pandas as pd
 
 IN_COLAB = False
 try:
-    from google.colab import drive
-    drive.mount("/content/drive")
-    ROOT, IN_COLAB = "/content/drive/MyDrive/capstone", True
+    import google.colab                   # importable in a Colab SUBPROCESS too
+    IN_COLAB = True
 except ImportError:
     ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if "__file__" in globals() else os.getcwd())
+if IN_COLAB:
+    # `!python script.py` runs in a subprocess, which has no IPython kernel - and
+    # drive.mount() needs one to ask the frontend for access, so there it dies with
+    # "AttributeError: 'NoneType' object has no attribute 'kernel'". Mount once from the
+    # notebook; a subprocess then simply uses the mount that is already there.
+    if not os.path.isdir("/content/drive/MyDrive"):
+        from google.colab import drive    # only reachable with a kernel, i.e. in a cell
+        drive.mount("/content/drive")
+    ROOT = "/content/drive/MyDrive/capstone"
 DATA_DIR, EVAL_DIR = os.path.join(ROOT, "data"), os.path.join(ROOT, "eval")
 os.makedirs(EVAL_DIR, exist_ok=True)
 OUT_XLSX = os.path.join(EVAL_DIR, "evaluation_set.xlsx")
