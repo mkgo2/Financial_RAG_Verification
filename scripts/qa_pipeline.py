@@ -457,8 +457,30 @@ def route(question):
     r["route"] = r["route"] if r["route"] in ROUTES else "hybrid"
     r["computation"] = r["computation"] if r["computation"] in COMPUTATIONS else "value"
     r["section"] = r["section"] if r["section"] in SECTIONS else "any"
-    r["tickers"] = [t for t in (r["tickers"] or []) if t in TICKERS]
-    r["metric"] = r["metric"] if r["metric"] in METRICS else None
+    # I-43: exact matching here made two silent failures possible. A ticker the model
+    # wrote in lower case was dropped, and quant() reads an empty ticker list as "every
+    # company" - so a question about NVIDIA quietly became a question about all ten. A
+    # metric written "Revenue" or "gross margin" became None and the question died as
+    # "no metric identified". Case and separators are noise; normalise them.
+    #
+    # Deliberately NOT fuzzy matching. "Is this metric held?" is a question the router
+    # has to be able to answer no to - "price per bit" and "stock price" must stay
+    # unmatched, or the unsupported route stops working.
+    _by_ticker = {t.upper(): t for t in TICKERS}
+    _by_metric = {m.lower().replace("_", ""): m for m in METRICS}
+    asked_tickers = [str(x).strip() for x in (r["tickers"] or []) if str(x).strip()]
+    asked_metric = str(r["metric"] or "").strip()
+    r["tickers"] = [_by_ticker[x.upper()] for x in asked_tickers if x.upper() in _by_ticker]
+    r["metric"] = _by_metric.get(asked_metric.lower().replace(" ", "")
+                                 .replace("-", "").replace("_", ""))
+    _lost = [x for x in asked_tickers if x.upper() not in _by_ticker]
+    if _lost or (asked_metric and r["metric"] is None):
+        # A dropped value changes what gets queried, so say so rather than drop it quietly.
+        trace("route", "values the model named that the closed sets do not hold",
+              {"tickers dropped": _lost or "none",
+               "metric dropped": asked_metric if r["metric"] is None else "none",
+               "consequence": ("all companies will be queried" if not r["tickers"]
+                               and _lost else "")})
     r["raw"] = last_raw.get("text", "")
     for y in ("start_year", "end_year"):
         r[y] = int(r[y]) if isinstance(r[y], (int, float, str)) and str(r[y]).isdigit() else None

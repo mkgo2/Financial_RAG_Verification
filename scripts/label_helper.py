@@ -544,8 +544,104 @@ def cmd_check(q, sections, args):
 
 """## 6. Entry point"""
 
+def cmd_fill(q, sections, args):
+    """Write expected_filings into the workbook, and filing_url where there is ONE filing.
+
+    Edits in place with openpyxl rather than rewriting with pandas, so the schema sheet,
+    the column widths and everything already typed by hand survive (I-20). Nothing that
+    already has a value is touched.
+
+    `filing_url` links the FIRST filing chronologically, for every row that resolves to at
+    least one (user's decision, 2026-11-02). Where a question spans several 10-Ks that link
+    is a starting point, not an answer to "which document is this?" - `expected_filings`
+    holds the full list and the reading pack holds the candidates. The schema row says so,
+    because a cell holding one URL out of six looks authoritative and is not.
+    """
+    import sqlite3
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font
+
+    # Excel holds an exclusive lock and leaves a ~$ file beside the workbook. Saying so
+    # beats a PermissionError traceback from inside openpyxl's zip writer (O-25).
+    lock = os.path.join(os.path.dirname(EVAL_XLSX), "~$" + os.path.basename(EVAL_XLSX))
+    if os.path.exists(lock):
+        raise SystemExit(f"{os.path.basename(EVAL_XLSX)} is open in Excel - close it "
+                         f"first. The lock file is {lock}")
+
+    con = sqlite3.connect(os.path.join(DATA_DIR, "capstone.db"))
+    url = dict(con.execute("SELECT accession_number, doc_url FROM filings").fetchall())
+    filed = dict(con.execute("SELECT accession_number, filing_date FROM filings").fetchall())
+
+    wb = load_workbook(EVAL_XLSX)
+    link = Font(color="0563C1", underline="single")
+    totals = {}
+
+    for sheet in SHEETS:
+        ws = wb[sheet]
+        head = {c.value: c.column for c in ws[1]}
+        if "filing_url" not in head:                    # append, never insert - inserting
+            ws.cell(row=1, column=ws.max_column + 1).value = "filing_url"   # shifts the
+            head["filing_url"] = ws.max_column                              # other columns
+        col_id, col_f = head["question_id"], head["expected_filings"]
+        col_u, col_r = head["filing_url"], head["expected_route"]
+        wrote_f = wrote_u = skipped = multi = 0
+
+        for row in range(2, ws.max_row + 1):
+            qid = ws.cell(row=row, column=col_id).value
+            if qid is None:
+                continue
+            hit = q[q["question_id"] == qid]
+            if hit.empty:
+                continue
+            r = hit.iloc[0]
+
+            cell_f = ws.cell(row=row, column=col_f)
+            if cell_f.value in (None, ""):
+                if str(r["expected_route"]).lower() == "unsupported":
+                    cell_f.value = "-"
+                else:
+                    accns = list(resolve_filings(r, sections)["accession_number"].unique())
+                    accns.sort(key=lambda a: filed.get(a, ""))
+                    cell_f.value = "; ".join(accns) if accns else "-"
+                wrote_f += 1
+
+            cell_u = ws.cell(row=row, column=col_u)
+            if cell_u.value not in (None, ""):
+                continue
+            accns = [a.strip() for a in str(cell_f.value or "").split(";") if a.strip()]
+            usable = [a for a in accns if a != "-" and a in url]
+            if usable:
+                cell_u.value = url[usable[0]]           # chronologically first
+                cell_u.hyperlink = url[usable[0]]       # clickable in Excel
+                cell_u.font = link
+                wrote_u += 1
+                multi += len(usable) > 1
+            else:
+                skipped += 1
+
+        totals[sheet] = (wrote_f, wrote_u, skipped, multi)
+
+    # the schema sheet documents every column, so a new one belongs there too
+    sc = wb["schema"]
+    if not any(sc.cell(row=i, column=1).value == "filing_url"
+               for i in range(2, sc.max_row + 1)):
+        n = sc.max_row + 1
+        sc.cell(row=n, column=1).value = "filing_url"
+        sc.cell(row=n, column=2).value = (
+            "clickable link to the FIRST filing chronologically. Where expected_filings "
+            "lists several, this is a starting point and not the only source - check the "
+            "full list there. Blank only where no filing resolves.")
+
+    wb.save(EVAL_XLSX)
+    for s, (f, u, k, m) in totals.items():
+        print(f"{s:12s} expected_filings +{f:3d} | filing_url +{u:3d} "
+              f"({m} of them the first of several) | {k:3d} blank (no filing)")
+    print(f"\n-> {EVAL_XLSX}")
+
+
 COMMANDS = dict(filings=cmd_filings, audit=cmd_audit, show=cmd_show,
-                pack=cmd_pack, dump=cmd_dump, check=cmd_check)
+                pack=cmd_pack, dump=cmd_dump, check=cmd_check,
+                fill=cmd_fill)
 
 
 def main(argv=None):

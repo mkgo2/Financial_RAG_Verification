@@ -2172,3 +2172,48 @@ two separate pieces of state that can disagree. Either derive the behaviour from
 (`if reranker is not None`) or make the flag able to produce it, which is what this does.
 Reading the configuration at call time - which `TOP_K`, `MAX_PER_FILING` and the rest now
 do - is only half the job if the expensive object behind it was still built once at import.
+
+### I-43 - An exactly-matched closed set turned a sloppy reply into the wrong question
+
+The closed-set validation matched the router's output against `TICKERS` and `METRICS`
+exactly and case-sensitively, which made two failures possible, both silent.
+
+**The ticker one is the worse of the two.** A value the model wrote in lower case, or as a
+company name, was dropped:
+
+```python
+r["tickers"] = [t for t in (r["tickers"] or []) if t in TICKERS]
+```
+
+and `quant()` reads an empty list as *every* company:
+
+```python
+tickers = params["tickers"] or TICKERS
+```
+
+So `"tickers": ["nvda"]` for "What was NVIDIA's revenue in 2024?" would have returned
+revenue for all ten companies, with the model then writing a confident answer over them.
+No error, no warning, and the trace would only show it to someone comparing the parsed
+JSON against the validated params line by line.
+
+The metric one is louder but still unhelpful: `"Revenue"` or `"gross margin"` became None,
+and the question died as "no metric identified" rather than saying what it had failed to
+recognise.
+
+Case and separators are noise, so they are normalised now - tickers by upper case, metrics
+by lower case with spaces, hyphens and underscores removed. A dropped value is also traced,
+with the consequence spelled out when an empty ticker list is about to become all ten.
+
+**Not fuzzy matching, deliberately.** "Is this metric held?" is a question the router has to
+be able to answer *no* to: X-series questions depend on "price per bit" and "stock price"
+staying unmatched, and a close-enough match would quietly turn an unsupported question into
+a wrong answer. Normalising noise is not the same as guessing intent.
+
+Eight cases checked through `route()` with canned replies: `nvda` recovers to `NVDA`,
+`Revenue` and `gross margin` and `gross-margin` all resolve, while `Nvidia`, `TSLA`,
+`price per bit` and `stock_price` stay unmatched.
+
+The question that prompted this - "if I misspell a metric, will the router not pick it
+up?" - has a different answer for the two directions. A typo in the *question* is handled
+by the model reading natural language, and almost never reaches validation. A typo in the
+model's *JSON* is what this guards, and it was previously fatal or, worse, silent.
