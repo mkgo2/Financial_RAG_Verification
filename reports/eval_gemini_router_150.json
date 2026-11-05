@@ -1,0 +1,98 @@
+{
+  "config": {
+    "backend": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "router_only": true,
+    "reranker": "none",
+    "top_k": 6,
+    "retrieve_k": 30,
+    "max_per_filing": 0,
+    "route_guard": true,
+    "questions": 150
+  },
+  "router": {
+    "route_accuracy": 0.8467,
+    "route_accuracy_before_guard": 0.8733,
+    "guard_fired": 4
+  },
+  "by_group": {
+    "hybrid": {
+      "n": 70,
+      "route_accuracy": 0.7286
+    },
+    "qualitative": {
+      "n": 40,
+      "route_accuracy": 1.0
+    },
+    "quant": {
+      "n": 40,
+      "route_accuracy": 0.9
+    }
+  },
+  "parameters": {
+    "ticker_f1": {
+      "mean": 0.9846,
+      "n": 108
+    },
+    "ticker_exact": {
+      "mean": 0.9722,
+      "n": 108
+    },
+    "metric_exact": {
+      "mean": 0.9875,
+      "n": 80
+    },
+    "computation_exact": {
+      "mean": 0.8273,
+      "n": 110
+    },
+    "section_exact": {
+      "mean": 0.8818,
+      "n": 110
+    },
+    "start_year_exact": {
+      "mean": 0.7683,
+      "n": 82
+    },
+    "end_year_exact": {
+      "mean": 0.9878,
+      "n": 82
+    }
+  },
+  "abstention": {
+    "n_unsupported": 40,
+    "correct_abstentions": 27,
+    "false_abstentions": 0,
+    "missed_abstentions": 13,
+    "precision": 1.0,
+    "recall": 0.675,
+    "false_abstention_ids": []
+  },
+  "retrieval": {},
+  "confusion": {
+    "hybrid": {
+      "hybrid": 16,
+      "qualitative": 0,
+      "quantitative": 0,
+      "unsupported": 2
+    },
+    "qualitative": {
+      "hybrid": 9,
+      "qualitative": 31,
+      "quantitative": 0,
+      "unsupported": 6
+    },
+    "quantitative": {
+      "hybrid": 1,
+      "qualitative": 0,
+      "quantitative": 53,
+      "unsupported": 5
+    },
+    "unsupported": {
+      "hybrid": 0,
+      "qualitative": 0,
+      "quantitative": 0,
+      "unsupported": 27
+    }
+  }
+}

@@ -161,18 +161,28 @@ from sentence_transformers import SentenceTransformer
 conn = sqlite3.connect(DB_PATH)
 conn.row_factory = sqlite3.Row
 
-collection = chromadb.PersistentClient(path=CHROMA_DIR).get_collection(COLLECTION)
-EMBED_MODEL = collection.metadata["model"]
-QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
-                if "bge" in EMBED_MODEL else "")
+# The router needs only the database vocabulary, so a router-only evaluation should not
+# have to own a vector store or a GPU. CAPSTONE_NO_STORE=1 skips both; anything that then
+# calls retrieve() fails loudly rather than silently returning nothing.
+NO_STORE = os.environ.get("CAPSTONE_NO_STORE", "0") == "1"
+
+collection = encoder = None
+EMBED_MODEL = QUERY_PREFIX = ""
+if NO_STORE:
+    print("CAPSTONE_NO_STORE=1: no vector store, retrieval disabled (router only)")
+else:
+    collection = chromadb.PersistentClient(path=CHROMA_DIR).get_collection(COLLECTION)
+    EMBED_MODEL = collection.metadata["model"]
+    QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
+                    if "bge" in EMBED_MODEL else "")
 # The encoder embeds ONE short query per question and is then idle, but on CUDA it holds
 # ~1.3 GB for the rest of the run - memory the local LLM needs for attention. On CPU that
 # single call costs tens of milliseconds and the vectors are the same, so it goes to the
 # CPU by default whenever a local LLM will share the card (I-40).
-EMBED_DEVICE = os.environ.get("CAPSTONE_EMBED_DEVICE") or (
-    "cpu" if LLM_BACKEND == "local" else None)
-encoder = SentenceTransformer(EMBED_MODEL, device=EMBED_DEVICE)
-print(f"query encoder on {EMBED_DEVICE or 'auto'}")
+    EMBED_DEVICE = os.environ.get("CAPSTONE_EMBED_DEVICE") or (
+        "cpu" if LLM_BACKEND == "local" else None)
+    encoder = SentenceTransformer(EMBED_MODEL, device=EMBED_DEVICE)
+    print(f"query encoder on {EMBED_DEVICE or 'auto'}")
 reranker = None
 
 
@@ -212,7 +222,8 @@ VIEW_PARTS = {m: [tok for tok in re.findall(r"[a-z_]+", r["description"])
               for m, r in METRICS.items() if r["source"] == "view"}
 
 print(f"{len(TICKERS)} companies | {len(METRICS)} metrics | "
-      f"{collection.count():,} chunks | embedder {EMBED_MODEL}")
+      + (f"{collection.count():,} chunks | embedder {EMBED_MODEL}"
+         if collection is not None else "no vector store"))
 
 """## 3. The LLM, behind one function
 
@@ -540,6 +551,13 @@ def quant(params):
     tickers = params["tickers"] or TICKERS
     y0 = params["start_year"] or WINDOW[0]
     y1 = params["end_year"] or params["start_year"] or WINDOW[1]
+    # "Did revenue grow in 2024?" names one year, but a change needs two. The router
+    # returns what the question says, so the prior year is added here rather than asked
+    # of the model: with y0 == y1 the series holds one row, first and last are the same
+    # row, and every change came out as exactly zero (found by the evaluation, 19 rows).
+    if params["computation"] in ("change", "percent_change") and y0 == y1:
+        y0 = max(WINDOW[0], y0 - 1)
+        trace("quant", f"change over a single year: widened the range to {y0}-{y1}")
     marks = ",".join("?" * len(tickers))
     trace("quant", "router nulls resolved into concrete filters",
           {"metric": metric, "source": METRICS[metric]["source"], "unit": METRICS[metric]["unit"],
@@ -758,6 +776,8 @@ different sources.
 """
 
 def retrieve(question, params, k=None):
+    if collection is None:
+        raise RuntimeError("retrieval needs the vector store, but CAPSTONE_NO_STORE=1")
     # Read at call time, not bound as a default argument: `k=TOP_K` froze the value at
     # import, so reassigning qa.TOP_K from a notebook silently did nothing (I-38).
     k = k or TOP_K
@@ -766,10 +786,28 @@ def retrieve(question, params, k=None):
         where.append({"ticker": {"$in": params["tickers"]}})
     if params["section"] != "any":
         where.append({"section": params["section"]})
-    if params["start_year"]:
-        where.append({"calendar_year": {"$gte": params["start_year"]}})
-    if params["end_year"]:
-        where.append({"calendar_year": {"$lte": params["end_year"]}})
+    # A change needs two years of NUMBERS but only one year of NARRATIVE: a 10-K explains
+    # its OWN year-over-year movement, so the account of a 2022->2023 change lives in the
+    # calendar-2023 filing alone. Spanning both admits the 2022 filing, which explains the
+    # 2021->2022 change - and an answer then argues with a claim nobody made (the NVIDIA
+    # gross-margin case: it cited ..._23-000017 on the prior year's inventory provisions
+    # instead of ..._24-000029, which holds the actual cause).
+    #
+    # Deliberately limited to a TWO-year span. Over a longer range - "how did margin move
+    # from 2016 to 2025 and what did management say" - the narrative genuinely spans many
+    # filings, and collapsing to the last one would throw the question away.
+    y0, y1 = params["start_year"], params["end_year"]
+    narrow = (params["computation"] in ("change", "percent_change")
+              and y0 and y1 and y1 - y0 == 1)
+    if narrow:
+        where.append({"calendar_year": y1})
+        trace("retrieve", f"two-year change: narrative filtered to the later filing "
+                          f"(calendar {y1}), not {y0}-{y1}")
+    else:
+        if y0:
+            where.append({"calendar_year": {"$gte": y0}})
+        if y1:
+            where.append({"calendar_year": {"$lte": y1}})
     where = where[0] if len(where) == 1 else ({"$and": where} if where else None)
     trace("retrieve", "metadata filter built from the router params", where)
 

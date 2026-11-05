@@ -1,0 +1,33 @@
+sheet_row,question_id,question,was,now,relabelled,expected_computation,expected_start_year,expected_end_year,test
+20,H11,What was NVIDIA's revenue in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR NVDA: lookup - the easy member of the quadruple
+21,H12,How much did NVIDIA's revenue change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR NVDA: absolute change, same words as the lookup"
+22,H13,By what percentage did NVIDIA's revenue change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR NVDA: percentage, not absolute"
+23,H14,Why did NVIDIA's revenue change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR NVDA: the causal twin - needs the narrative too
+24,H15,What was AMD's revenue in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR AMD: lookup - the easy member of the quadruple
+25,H16,How much did AMD's revenue change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR AMD: absolute change, same words as the lookup"
+26,H17,By what percentage did AMD's revenue change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR AMD: percentage, not absolute"
+27,H18,Why did AMD's revenue change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR AMD: the causal twin - needs the narrative too
+28,H19,What was Micron's gross margin in 2023?,hybrid,quantitative,True,value,2023,2023,PAIR MU: lookup - the easy member of the quadruple
+29,H20,How much did Micron's gross margin change from 2022 to 2023?,hybrid,quantitative,True,change,2022,2023,"PAIR MU: absolute change, same words as the lookup"
+30,H21,By what percentage did Micron's gross margin change from 2022 to 2023?,hybrid,quantitative,True,percent_change,2022,2023,"PAIR MU: percentage, not absolute"
+31,H22,Why did Micron's gross margin change in 2023?,hybrid,hybrid,False,percent_change,2022,2023,PAIR MU: the causal twin - needs the narrative too
+32,H23,What was Meta's capital expenditure in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR META: lookup - the easy member of the quadruple
+33,H24,How much did Meta's capital expenditure change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR META: absolute change, same words as the lookup"
+34,H25,By what percentage did Meta's capital expenditure change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR META: percentage, not absolute"
+35,H26,Why did Meta's capital expenditure change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR META: the causal twin - needs the narrative too
+36,H27,What was Microsoft's operating income in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR MSFT: lookup - the easy member of the quadruple
+37,H28,How much did Microsoft's operating income change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR MSFT: absolute change, same words as the lookup"
+38,H29,By what percentage did Microsoft's operating income change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR MSFT: percentage, not absolute"
+39,H30,Why did Microsoft's operating income change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR MSFT: the causal twin - needs the narrative too
+40,H31,What was Alphabet's R&D expense in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR GOOGL: lookup - the easy member of the quadruple
+41,H32,How much did Alphabet's R&D expense change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR GOOGL: absolute change, same words as the lookup"
+42,H33,By what percentage did Alphabet's R&D expense change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR GOOGL: percentage, not absolute"
+43,H34,Why did Alphabet's R&D expense change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR GOOGL: the causal twin - needs the narrative too
+44,H35,What was Oracle's capital expenditure in 2025?,hybrid,quantitative,True,value,2025,2025,PAIR ORCL: lookup - the easy member of the quadruple
+45,H36,How much did Oracle's capital expenditure change from 2024 to 2025?,hybrid,quantitative,True,change,2024,2025,"PAIR ORCL: absolute change, same words as the lookup"
+46,H37,By what percentage did Oracle's capital expenditure change from 2024 to 2025?,hybrid,quantitative,True,percent_change,2024,2025,"PAIR ORCL: percentage, not absolute"
+47,H38,Why did Oracle's capital expenditure change in 2025?,hybrid,hybrid,False,percent_change,2024,2025,PAIR ORCL: the causal twin - needs the narrative too
+48,H39,What was Broadcom's revenue in 2024?,hybrid,quantitative,True,value,2024,2024,PAIR AVGO: lookup - the easy member of the quadruple
+49,H40,How much did Broadcom's revenue change from 2023 to 2024?,hybrid,quantitative,True,change,2023,2024,"PAIR AVGO: absolute change, same words as the lookup"
+50,H41,By what percentage did Broadcom's revenue change from 2023 to 2024?,hybrid,quantitative,True,percent_change,2023,2024,"PAIR AVGO: percentage, not absolute"
+51,H42,Why did Broadcom's revenue change in 2024?,hybrid,hybrid,False,percent_change,2023,2024,PAIR AVGO: the causal twin - needs the narrative too

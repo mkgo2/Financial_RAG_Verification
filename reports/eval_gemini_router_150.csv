@@ -1,0 +1,151 @@
+question_id,group,question,expected_route,predicted_route,predicted_route_raw,route_correct,route_correct_raw,guard_fired,confidence,ticker_f1,ticker_exact,metric_exact,computation_exact,section_exact,start_year_exact,end_year_exact,router_seconds
+A1,quant,What was NVIDIA's total revenue in 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A2,quant,What was Microsoft's net income in 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A3,quant,What was NVIDIA's gross margin in 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A4,quant,How much did Meta spend on R&D in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A5,quant,What were Amazon's total assets at the end of 2022?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A6,quant,What was AMD's revenue in each year from 2020 to 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A7,quant,What was Oracle's free cash flow in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+A8,quant,What was Palantir's operating income in 2021?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B1,quant,"Who had higher revenue in 2024, NVIDIA or AMD?",quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B2,quant,"By how much did NVIDIA's revenue grow from 2024 to 2025, in dollars and percent?",quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,False,True,True,True,0.0
+B3,quant,Which of the ten companies had the highest operating margin in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,0.0,False,True,True,True,True,True,0.0
+B4,quant,Compare R&D intensity for the semiconductor peer group in 2023.,quantitative,quantitative,quantitative,True,True,False,0.9,1.0,True,True,True,True,True,True,0.0
+B5,quant,How did Microsoft's and Google's gross margin trend between 2016 and 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B6,quant,Which company grew revenue fastest between 2017 and 2018?,quantitative,quantitative,quantitative,True,True,False,1.0,,,True,True,True,True,True,0.0
+B7,quant,What was the average net margin across all ten companies in 2022?,quantitative,quantitative,quantitative,True,True,False,1.0,,,True,True,True,True,True,0.0
+B8,quant,Has Micron's inventory grown faster than its revenue since 2020?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B9,quant,What was Broadcom's revenue in 2016?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B10,quant,What was NVIDIA's diluted EPS in 2020?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B11,quant,How many diluted shares did Amazon have in 2021?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B12,quant,What was Microsoft's revenue in 2016?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B13,quant,What was Oracle's cost of revenue in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B14,quant,What was Alphabet's gross profit in 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B15,quant,How did Meta's capital expenditure change between 2022 and 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B16,quant,What percentage of revenue did Palantir spend on stock-based compensation in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B17,quant,What was Micron's operating margin in each year from 2016 to 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B18,quant,What was the average capital expenditure across the cloud group in 2024?,quantitative,quantitative,quantitative,True,True,False,0.85,0.6666666666666666,False,True,True,True,True,True,0.0
+B19,quant,How much long-term debt did Broadcom carry in 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B20,quant,Did AMD's cash from operations grow every year from 2020 to 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+B21,quant,What was Oracle's net margin in 2020?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+C1,quant,What was Amazon's R&D expense in 2023?,unsupported,quantitative,quantitative,False,False,False,1.0,,,,,,,,0.0
+C2,quant,What was Palantir's revenue in 2018?,unsupported,quantitative,unsupported,False,True,True,1.0,,,,,,,,0.0
+C3,quant,What was Intel's operating margin in 2024?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+C4,quant,What was NVIDIA's revenue in 2026?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+C5,quant,What was Google's diluted share count in 2019?,unsupported,quantitative,quantitative,False,False,False,1.0,,,,,,,,0.0
+C6,quant,How many employees did Meta have in 2024?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+C7,quant,What dividend did Oracle pay in 2023?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+C8,quant,What was Palantir's long-term debt in 2023?,unsupported,quantitative,quantitative,False,False,False,1.0,,,,,,,,0.0
+C9,quant,Why did AMD's gross margin fall in 2022?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,True,False,True,True,True,0.0
+C10,quant,What was Samsung's memory revenue in 2024?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+C11,quant,What was AMD's free cash flow in 2015?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L1,qualitative,What supply chain risks does NVIDIA describe in its 2024 filing?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L2,qualitative,Why did Micron say its gross margin declined in 2023?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L3,qualitative,How does Oracle describe competition in cloud infrastructure?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L4,qualitative,What does Meta say about the risks of its AI infrastructure investment?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L5,qualitative,What export control risks does NVIDIA describe regarding China?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L6,qualitative,How does Microsoft describe its relationship with OpenAI as a risk?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L7,qualitative,What reasons did AMD give for data centre revenue growth in 2024?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L8,qualitative,What does Amazon say about competition in cloud services?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L9,qualitative,How does Palantir describe its dependence on government customers?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L10,qualitative,What does Broadcom say about customer concentration?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L11,qualitative,Why did Oracle say its cloud revenue grew in 2025?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L12,qualitative,What cybersecurity risks does Alphabet describe?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L13,qualitative,What does Micron say about memory pricing cycles?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L14,qualitative,How does Meta describe regulatory risk in the European Union?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L15,qualitative,What does NVIDIA say about dependence on third-party foundries?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L16,qualitative,What explanation did Microsoft give for cloud gross margin changes in 2024?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L17,qualitative,How does AMD describe its competition with NVIDIA?,qualitative,qualitative,qualitative,True,True,False,1.0,0.6666666666666666,False,,True,False,,,0.0
+L18,qualitative,What does Amazon say about AWS operating margin in its MD&A?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L19,qualitative,What does Palantir say about stock-based compensation in its MD&A?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L20,qualitative,What risks does Oracle describe about its acquisition strategy?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L21,qualitative,How does Alphabet describe risks to its advertising revenue?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L22,qualitative,What does Broadcom say about integrating VMware?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L23,qualitative,What does Micron say about government subsidies such as the CHIPS Act?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L24,qualitative,How does NVIDIA describe demand risk for its data centre products?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L25,qualitative,What does Meta say about its capital expenditure plans in MD&A?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L26,qualitative,What does Microsoft describe as risks from AI model development?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L27,qualitative,Why did Amazon say operating income changed in 2022?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,True,True,0.0
+L28,qualitative,What does AMD say about supply constraints?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L29,qualitative,How does Palantir describe competition for AI software?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,False,,,0.0
+L30,qualitative,What does Oracle say about data centre capacity constraints?,qualitative,qualitative,qualitative,True,True,False,1.0,1.0,True,,True,True,,,0.0
+L31,qualitative,What does Tesla say about AI chip supply?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L32,qualitative,What did NVIDIA's CEO say on the Q3 2025 earnings call?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L33,qualitative,What does Intel say about foundry competition?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L34,qualitative,Summarise NVIDIA's risk factors from its 2015 annual report.,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L35,qualitative,What does Meta's proxy statement say about executive compensation?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L36,qualitative,What is management's forecast for 2027 revenue growth?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L37,qualitative,What does Apple say about its silicon strategy?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L38,qualitative,What did analysts say about Micron's 2024 results?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L39,qualitative,What does NVIDIA's 2026 10-Q say about quarterly demand?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+L40,qualitative,What is Oracle's current share price?,unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H1,hybrid,"Did NVIDIA's revenue grow in 2024, and what did management say caused the change?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,True,True,False,True,0.0
+H2,hybrid,"Did Oracle's capital expenditure grow in 2025, and what did management say was driving it?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,False,True,0.0
+H3,hybrid,"How much did Micron's gross margin fall in 2023, and why?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,True,True,False,True,0.0
+H4,hybrid,"Did Meta's capital expenditure rise in 2025, and what reasons were given?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,False,True,0.0
+H5,hybrid,"How did AMD's data centre business perform in 2024, in revenue and in management's words?",hybrid,hybrid,hybrid,True,True,False,0.95,1.0,True,True,False,True,False,True,0.0
+H6,hybrid,"Did Microsoft's R&D spending grow in 2024, and how does the filing explain it?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,True,True,False,True,0.0
+H7,hybrid,"Did Palantir become profitable, and what does management attribute it to?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,,,0.0
+H8,hybrid,"How much did Amazon's operating income change in 2022, and what caused it?",hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,True,True,False,True,0.0
+X1,hybrid,Management said Micron's 2024 results improved - is that consistent with the reported operating margin?,hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,False,True,0.0
+X2,hybrid,NVIDIA describes supply constraints in 2023 - did inventory and revenue move consistently with that?,hybrid,hybrid,hybrid,True,True,False,0.95,1.0,True,True,False,True,False,True,0.0
+X3,hybrid,Oracle describes heavy AI data centre investment - does its capital expenditure support that claim?,hybrid,hybrid,hybrid,True,True,False,0.95,1.0,True,True,False,True,,,0.0
+X4,hybrid,Meta says it is disciplined on costs - is that consistent with its operating margin trend since 2022?,hybrid,quantitative,quantitative,False,False,False,1.0,1.0,True,True,True,False,True,True,0.0
+X5,hybrid,AMD describes share gains in 2024 - is its revenue growth consistent with that?,hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,True,True,False,True,0.0
+X6,hybrid,Microsoft's 2016 filing reports revenue that differs from today's database value - which is right and why?,hybrid,qualitative,qualitative,False,False,False,0.95,1.0,True,True,True,True,True,True,0.0
+X7,hybrid,AMD's 2017 revenue changed between filings - what accounts for the difference?,hybrid,hybrid,hybrid,True,True,False,0.95,1.0,True,True,False,False,True,True,0.0
+X8,hybrid,Oracle reports no total cost of revenue - how was gross margin computed and is it comparable?,hybrid,qualitative,qualitative,False,False,False,0.95,1.0,True,True,True,False,,,0.0
+X9,hybrid,"Amazon's gross margin is not comparable to its peers - why, and what does its cost of sales include?",hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,False,True,False,,,0.0
+X10,hybrid,Broadcom's net income series changes basis in 2019 - what happened and does it affect growth rates?,hybrid,hybrid,hybrid,True,True,False,0.95,1.0,True,True,False,False,False,False,0.0
+H11,hybrid,What was NVIDIA's revenue in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H12,hybrid,How much did NVIDIA's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H13,hybrid,By what percentage did NVIDIA's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H14,hybrid,Why did NVIDIA's revenue change in 2024?,hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,False,True,0.0
+H15,hybrid,What was AMD's revenue in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H16,hybrid,How much did AMD's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H17,hybrid,By what percentage did AMD's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H18,hybrid,Why did AMD's revenue change in 2024?,hybrid,hybrid,hybrid,True,True,False,1.0,1.0,True,True,False,True,False,True,0.0
+H19,hybrid,What was Micron's gross margin in 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H20,hybrid,How much did Micron's gross margin change from 2022 to 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H21,hybrid,By what percentage did Micron's gross margin change from 2022 to 2023?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H22,hybrid,Why did Micron's gross margin change in 2023?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H23,hybrid,What was Meta's capital expenditure in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H24,hybrid,How much did Meta's capital expenditure change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H25,hybrid,By what percentage did Meta's capital expenditure change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H26,hybrid,Why did Meta's capital expenditure change in 2024?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H27,hybrid,What was Microsoft's operating income in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H28,hybrid,How much did Microsoft's operating income change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H29,hybrid,By what percentage did Microsoft's operating income change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H30,hybrid,Why did Microsoft's operating income change in 2024?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H31,hybrid,What was Alphabet's R&D expense in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H32,hybrid,How much did Alphabet's R&D expense change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H33,hybrid,By what percentage did Alphabet's R&D expense change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H34,hybrid,Why did Alphabet's R&D expense change in 2024?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H35,hybrid,What was Oracle's capital expenditure in 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H36,hybrid,How much did Oracle's capital expenditure change from 2024 to 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H37,hybrid,By what percentage did Oracle's capital expenditure change from 2024 to 2025?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H38,hybrid,Why did Oracle's capital expenditure change in 2025?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H39,hybrid,What was Broadcom's revenue in 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H40,hybrid,How much did Broadcom's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H41,hybrid,By what percentage did Broadcom's revenue change from 2023 to 2024?,quantitative,quantitative,quantitative,True,True,False,1.0,1.0,True,True,True,True,True,True,0.0
+H42,hybrid,Why did Broadcom's revenue change in 2024?,hybrid,qualitative,qualitative,False,False,False,1.0,1.0,True,True,False,True,False,True,0.0
+H51,hybrid,"Did Tesla's revenue grow in 2024, and what did management say caused it?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H52,hybrid,"Will NVIDIA's gross margin improve in 2027, and what does management expect?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H53,hybrid,"How did Intel's R&D compare with AMD's in 2024, and what did each say about it?",unsupported,qualitative,unsupported,False,True,True,1.0,,,,,,,,0.0
+H54,hybrid,"Did Amazon's R&D spending grow in 2024, and what did management say?",unsupported,hybrid,hybrid,False,False,False,1.0,,,,,,,,0.0
+H55,hybrid,"How many employees did Microsoft add in 2024, and why?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H56,hybrid,"What dividend did Broadcom pay in 2024, and how did management justify it?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H57,hybrid,"Did Palantir's revenue grow in 2019, and what did management say?",unsupported,qualitative,unsupported,False,True,True,1.0,,,,,,,,0.0
+H58,hybrid,"How did NVIDIA's share price react to its 2024 results, and what did the filing say?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H59,hybrid,"Did Google's cloud segment turn profitable, and what does the filing attribute it to?",unsupported,qualitative,qualitative,False,False,False,0.95,,,,,,,,0.0
+H60,hybrid,"What was Samsung's capital expenditure in 2024, and what reasons did it give?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H61,hybrid,"How did Micron's memory prices change in 2024, and what did management say?",unsupported,qualitative,qualitative,False,False,False,1.0,,,,,,,,0.0
+H62,hybrid,"Did Oracle's headcount fall in 2025, and what restructuring was announced?",unsupported,qualitative,qualitative,False,False,False,1.0,,,,,,,,0.0
+H63,hybrid,"What was Meta's advertising revenue per user in 2024, and how is it explained?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H64,hybrid,"Did AMD's gross margin exceed Intel's in 2024, and what explains the gap?",unsupported,quantitative,unsupported,False,True,True,1.0,,,,,,,,0.0
+H65,hybrid,"What is Amazon's AWS revenue in 2025, and what growth did management report?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H66,hybrid,"Did NVIDIA pay more tax in 2025, and what rate did it report?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H67,hybrid,"How much did Microsoft spend on acquisitions in 2024, and which ones?",unsupported,qualitative,qualitative,False,False,False,0.95,,,,,,,,0.0
+H68,hybrid,"What was Broadcom's revenue in 2014, and how did management describe the year?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0
+H69,hybrid,"Did Palantir's customer count grow in 2024, and what did management say?",unsupported,hybrid,hybrid,False,False,False,0.95,,,,,,,,0.0
+H70,hybrid,"What will Oracle's cloud revenue be in 2026, and what has management guided?",unsupported,unsupported,unsupported,True,True,False,1.0,,,,,,,,0.0

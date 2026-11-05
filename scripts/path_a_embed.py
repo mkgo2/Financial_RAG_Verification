@@ -58,7 +58,11 @@ print(f"ROOT = {ROOT}")
 # switching means re-embedding everything (keep one choice for the whole evaluation).
 #   "local"  - sentence-transformers on the GPU. No key, no quota, free, ~minutes.
 #   "gemini" - Gemini embeddings. Needs a working API key (see NOTES I-21).
-EMBED_BACKEND = "local"
+# Switchable from the environment, like the LLM backend, so one script builds either
+# store without an edit: CAPSTONE_EMBED_BACKEND=gemini python scripts/path_a_embed.py
+EMBED_BACKEND = os.environ.get("CAPSTONE_EMBED_BACKEND", "local").lower()
+if EMBED_BACKEND not in ("local", "gemini"):
+    raise SystemExit(f"CAPSTONE_EMBED_BACKEND={EMBED_BACKEND!r}: use local or gemini")
 
 # Colab starts clean every session, and none of these are preinstalled.
 if IN_COLAB:
@@ -77,7 +81,15 @@ CHROMA_BUILD = "/content/chroma" if IN_COLAB else CHROMA_DIR
 
 # Check the model name and your limits in AI Studio before a long run - the embedding
 # models and their free-tier quotas change (NOTES D-9, C-2).
-EMBED_MODEL = "gemini-embedding-001"
+EMBED_MODEL = os.environ.get("CAPSTONE_EMBED_MODEL", "gemini-embedding-001")
+# gemini-embedding-2 is NOT a drop-in: given a list it returns ONE aggregated vector for
+# the whole list rather than one per text, and it rejects task_type (the task goes in the
+# prompt instead). Batching it here would silently store 140 vectors for 6,986 chunks.
+if EMBED_BACKEND == "gemini" and "embedding-2" in EMBED_MODEL:
+    raise SystemExit(
+        "gemini-embedding-2 aggregates a batch into a single vector and takes no "
+        "task_type. Use gemini-embedding-001, or rewrite embed() to send one text per "
+        "call with the task as a prompt prefix.")
 # Keys created from 28 May 2026 are "auth keys" (AQ.Ab8..., bound to a service account).
 # The legacy v1beta surface rejects them with 401 ACCESS_TOKEN_TYPE_UNSUPPORTED, so pin v1.
 API_VERSION = "v1"
@@ -88,7 +100,7 @@ TASK_QUERY  = "RETRIEVAL_QUERY"      # - using the wrong one quietly degrades ev
 # Local backend. 384 dimensions, 512-token input limit - our ~380-word chunks fit, the
 # 46 longest lose a sentence or two off the end. bge wants an instruction on the QUERY
 # only; documents are embedded bare, the asymmetry Gemini gets from its task types.
-LOCAL_MODEL  = "BAAI/bge-large-en-v1.5"
+LOCAL_MODEL  = os.environ.get("CAPSTONE_LOCAL_EMBED_MODEL", "BAAI/bge-large-en-v1.5")
 LOCAL_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 # The model is part of the collection name, so a model change cannot silently land in a
