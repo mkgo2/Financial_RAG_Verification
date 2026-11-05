@@ -119,7 +119,7 @@ def score_router(row, pred):
     return out
 
 
-def score_retrieval(row, hits, ks=(1, 3, 6)):
+def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
     """Filing-level: did any passage come from a filing that can answer the question.
 
     This measures the metadata path - ticker, year and section filtering - rather than
@@ -137,6 +137,16 @@ def score_retrieval(row, hits, ks=(1, 3, 6)):
     rank = next((i + 1 for i, a in enumerate(got) if a in gold), None)
     out["mrr"] = 1 / rank if rank else 0.0
     out["first_gold_rank"] = rank
+    out["top6_filings"] = "; ".join(dict.fromkeys(got[:6]))
+
+    # gold_rank is read off the WHOLE shortlist, before the top_k cut and the per-filing
+    # cap, which is what makes a miss explainable: rank 9 with top_k 6 means retrieval
+    # found it and truncation lost it, while a blank means it was never surfaced at all.
+    if candidates:
+        shortlist = [c["accession_number"] for c in candidates]
+        g = next((i + 1 for i, a in enumerate(shortlist) if a in gold), None)
+        out["gold_rank"] = g
+        out["shortlist_size"] = len(shortlist)
     # A retrieval miss has two very different causes, and the fix differs: the filter sent
     # it to the wrong document, or the filter was right and the ranking was wrong.
     tickers = {a.split("-")[0] for a in gold}
@@ -153,6 +163,8 @@ def run(limit=None, groups=None, router_only=False, label=None):
     print(f"{len(questions)} questions | backend={backend} model={model} | "
           f"router_only={router_only} reranker={qa.USE_RERANKER}")
 
+    embedder = qa.EMBED_MODEL or "none"
+    rerank_name = qa.RERANK_MODEL if qa.USE_RERANKER else "none"
     rows, t0 = [], time.time()
     for i, (_, row) in enumerate(questions.iterrows(), 1):
         t = time.time()
@@ -163,11 +175,12 @@ def run(limit=None, groups=None, router_only=False, label=None):
 
         if not router_only and pred["route"] in ("qualitative", "hybrid"):
             t = time.time()
-            hits, _ = qa.retrieve(row["question"], pred)
-            rec.update(score_retrieval(row, hits))
+            hits, candidates = qa.retrieve(row["question"], pred)
+            rec.update(score_retrieval(row, hits, candidates))
             rec["retrieved"] = "; ".join(h["chunk_id"] for h in hits)
             rec["retrieve_seconds"] = round(time.time() - t, 2)
 
+        rec.update(run=run_id, llm=model, embedder=embedder, reranker=rerank_name)
         rows.append(rec)
         if i % 10 == 0 or i == len(questions):
             ok = sum(r["route_correct"] for r in rows)
@@ -222,7 +235,9 @@ def summarise(df, config):
         r = df[df["recall@6"].notna()]
         s["retrieval"] = {"n_scored": len(r),
                           **{k: mean(k, r) for k in ("recall@1", "recall@3", "recall@6",
-                                                     "precision@6", "mrr")},
+                                                     "precision@6", "mrr", "gold_rank")},
+                          "gold_in_shortlist": (round(float(r["gold_rank"].notna().mean()), 4)
+                                                if "gold_rank" in r else None),
                           "wrong_company": int(r["wrong_company"].sum())
                           if "wrong_company" in r else None}
 
