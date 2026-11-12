@@ -79,6 +79,7 @@ SHEETS = ("quant", "qualitative", "hybrid")
 MIN_WORDS, MAX_WORDS = 15, 260
 WINDOW_WORDS = 110      # a long risk factor is cut into windows of about this many words
 TOP_DEFAULT = 8
+MIN_QUOTE_CHARS = 25   # below this a gold_quote is a marker or a slip, not a passage
 
 """## 2. Query terms
 
@@ -493,8 +494,24 @@ def cmd_check(q, sections, args):
         raw = str(r.get("gold_quote", "") or "").strip()
         if not raw or raw.lower() == "nan":
             continue
+        # "-" is the sheet's marker for "deliberately no quote", the same convention
+        # expected_filings uses, and it must never be searched for. Searching it found a
+        # literal hyphen in the filing text and recorded a ONE-CHARACTER span as gold on
+        # 14 of 20 unsupported rows - a placeholder silently becoming a retrieval target.
+        # Blank means not yet labelled; "-" means labelled as needing none (I-44).
+        if raw in ("-", "--", "n/a", "N/A", "none"):
+            rows.append(dict(question_id=r["question_id"], quote_index=0,
+                             status="no quote needed", quote=raw))
+            continue
         f = resolve_filings(r, sections)
         for qi, quote in enumerate(p.strip() for p in raw.split("||") if p.strip()):
+            # A real passage is a sentence or more. Anything this short is a marker or a
+            # slip, and matching it would land on an arbitrary character (I-44).
+            if len(quote) < MIN_QUOTE_CHARS:
+                rows.append(dict(question_id=r["question_id"], quote_index=qi,
+                                 status=f"TOO SHORT (<{MIN_QUOTE_CHARS} chars)",
+                                 quote=quote[:80]))
+                continue
             found, start, end = None, None, None
             needle = normalise(quote)[0]
             for _, ff in f.iterrows():

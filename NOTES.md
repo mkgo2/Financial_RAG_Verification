@@ -2332,3 +2332,40 @@ So the warning is now a flag in `quant()`, raised for `change`, `percent_change`
 It needs no query - `concept_used` is already on every fetched row. Checked on five cases:
 B6's span raises six flags, MU alone raises one naming both concepts, AMD and ORCL raise
 none, and a plain `value` lookup stays quiet.
+
+### I-44 - A "-" placeholder in gold_quote became a one-character retrieval target
+
+The sheet uses `-` to mean "deliberately no value", the convention `expected_filings`
+already follows. Twenty unsupported hybrid rows carry it in `gold_quote` too. `cmd_check`
+skipped only blank and "nan", so it searched for a literal hyphen - and found one, in
+fourteen of the twenty filings:
+
+```
+H53  found  000000248825000012_mda.txt  378 -> 379   mda_0000
+H54  found  000101872424000008_mda.txt  102 -> 103   mda_0000
+```
+
+A **one-character span**, converted into chunk-level gold like any other. Fourteen rows
+acquired a false retrieval target pointing at whichever chunk happened to contain an early
+hyphen - usually `mda_0000`, the first chunk of the filing, because punctuation is dense in
+the header. Any retrieval score computed against those rows would have been measuring
+whether the system returns the top of the document.
+
+Only six reported NOT FOUND, so the failure was 70% silent, and the six that failed were
+the ones that looked like the problem.
+
+Two guards, because the two causes are different. `-`, `--`, `n/a` and `none` are now
+recognised as the no-quote marker and recorded as `no quote needed` rather than searched;
+that keeps the distinction worth having, where **blank means not yet labelled** and `-`
+means **labelled as needing none**. And any quote under `MIN_QUOTE_CHARS` (25) is rejected
+as `TOO SHORT` rather than matched, since a real passage is a sentence or more and anything
+shorter will land on an arbitrary character.
+
+After the fix: 20 rows "no quote needed", 3 found spans of 153 to 523 characters, no
+one-character matches.
+
+The shape is one this project keeps producing - a marker read as data. `restated = False`
+meaning both "equal" and "could not compare" (I-26); an empty ticker list meaning "all ten"
+(I-43); `NaN` being truthy so a derived row emitted a citation reading "nan" (D-48). Worth
+stating once in the write-up rather than three times: every sentinel needs a type that
+cannot be confused with a value, and the check that reads it has to know which it is.
