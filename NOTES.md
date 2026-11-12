@@ -577,7 +577,7 @@ Viewer: DB Browser for SQLite.
 | `financial_facts` | company x filing x metric | PK (ticker, metric, accession_number); UNIQUE (ticker, metric, calendar_year) |
 | `v_financials_wide` | company-year | one column per metric |
 | `v_ratios` | company-year | gross / operating / net margin, R&D intensity, FCF, FCF margin |
-| `v_growth` | company x metric x year | YoY abs + %, joined on `calendar_year - 1` (a gap gives no row); `same_concept = 0` flags a tag change |
+| ~~`v_growth`~~ | - | **deleted 2026-11-11 (D-53)**: year-on-year only, nothing read it, and `change_pct` held a fraction. Its `same_concept` check is now a flag in `quant()` |
 
 Views use the headline `value`. Division uses `NULLIF(..., 0)`: a missing input gives NULL,
 never a fake 0. Foreign keys enforced (`PRAGMA foreign_keys = ON`).
@@ -2217,3 +2217,118 @@ The question that prompted this - "if I misspell a metric, will the router not p
 up?" - has a different answer for the two directions. A typo in the *question* is handled
 by the model reading natural language, and almost never reaches validation. A typo in the
 model's *JSON* is what this guards, and it was previously fatal or, worse, silent.
+
+### O-26 - "Fiscal year 2023" is read as calendar 2023, so the question is answered about a different year
+
+Two phrasings, one answer:
+
+```
+Q: What was Microsoft's Net Income in 2023
+   quantitative | years=2023-2023 | $88,136,000,000
+
+Q: What was Microsofts Net Income in Fiscal year 2023
+   quantitative | years=2023-2023 | $88,136,000,000
+```
+
+The second is wrong. Microsoft's **fiscal 2023** is calendar 2022 and $72,361,000,000
+(`0000950170-23-035122`); what came back is calendar 2023, fiscal **2024**,
+`0000950170-24-087843`. A $15.8bn error, and the word "Fiscal" changed nothing in the
+router's output - the two questions produced identical params.
+
+The rule is in the prompt and is being ignored:
+
+> Years are CALENDAR years. A fiscal year mentioned in the question maps to the calendar
+> year holding most of it.
+
+It only matters for the three companies whose fiscal year is offset: NVDA, MSFT and ORCL
+are all -1, consistently across ten years. For the other seven the two readings coincide
+and the question never arises.
+
+What makes it worse than a silent wrong answer is that the synthesis **says** what it did:
+"the net income for calendar year 2023, corresponding to fiscal year 2024". The system
+states it is answering about fiscal 2024 to someone who asked about fiscal 2023, and
+reports confidence 1.0 doing it.
+
+Not fixed. The same shape as I-41 - a rule stated in the prompt that the model does not
+apply - so prompt wording alone is unlikely to settle it. The deterministic option is to
+detect "fiscal" in the question and shift the year by the company's known offset before
+the SQL runs, which is a closed-set correction like the route guard rather than a request
+to the model.
+
+### O-27 - The model does arithmetic it was told not to do, and gets it wrong
+
+Asked for the average net margin across the ten companies in 2022, it answered:
+
+> (5.6% + (-0.5%) + 34.6% + 21.2% + 19.9% + 34.1% + 28.2% + 16.2% + 17.0% + (-19.6%))
+> / 10 = **18.34%** [N1]...[N10]
+
+Every one of those ten figures is correct and correctly cited. The sum is 156.7, so the
+mean is **15.67%** - matching `v_ratios` exactly, and matching the 0.1568 computed for B7
+in `reports/label_quant_blanks.md`. The model overstated it by **2.67 percentage points**
+while showing its working.
+
+Two failures stacked. The router chose `computation=value` rather than `average`, so the
+COMPUTED line listed ten margins instead of their mean and left a gap for the model to
+fill. And the model filled it, despite the synthesis prompt saying:
+
+> Quote figures exactly as given; do not recompute, re-scale or re-round them.
+
+**The important consequence is for the evaluation, not the answer.** Every figure the
+answer cites is right; the wrong number - 18.34% - is the one with no citation, because it
+was never in the evidence. So a numeric-citation check of the kind D-44 and O-24 describe
+passes this answer completely. "Every figure is cited and every citation resolves" is not
+the same as "every number is correct", and an evaluation that only checks citations would
+score this as clean.
+
+This is also the strongest argument yet for the design choice behind D-10: arithmetic
+belongs in pandas, where it is auditable and identical for every question of that type.
+The pipeline already has an `average` computation that produces 15.67%. The failure is
+that the router did not ask for it and nothing stopped the model from improvising.
+
+Not fixed. Two directions, and they are independent: make the router choose `average` for
+a question that asks for one, and have synthesis refuse any number that does not appear in
+the evidence block - which is checkable in code, since the numbers are all there with
+their keys.
+
+### D-53 - `v_growth` deleted; the concept-change warning moves into the flags
+
+`v_growth` precomputed year-on-year change. Nothing read it. `quant()` reads
+`financial_facts` and `v_ratios`, and growth reaches it as a **computation** the router
+names - change, percent_change, average, trend - applied in pandas over whatever rows the
+query returned. The only consumer grep found was a `growth_series()` helper in
+`load_sql.py` that nothing called.
+
+Keeping it was worse than redundant. Its join is
+`prev.calendar_year = cur.calendar_year - 1`, so it is year-on-year only and cannot
+express A6, B8 or X3, which span 2020-2025 and 2022-2025. It covers fact metrics only, so
+a question about gross margin over time could never use it. And `change_pct` held a
+**fraction** (1.6238 for Oracle's +162% capex) while its name says percent - read raw,
+that is a 100x error waiting to be made, and the only reason an Excel view of it looked
+right was that Excel's % format applied the missing multiplication by accident.
+
+A note on where arithmetic belongs, since deleting a view looks like moving computation
+out of SQL. It is not. The guarantee is that **the LLM** cannot invent a column, a filter
+or an arithmetic step, and that is unchanged: the router returns one string from
+`COMPUTATIONS`, validated against the closed set, and `quant()` then runs a hardcoded
+`if/elif`. The model never calls a tool, never writes SQL, and never sees the numbers at
+that point. Whether the deterministic step executes in SQLite or in pandas is immaterial
+to that guarantee - and pandas handles any span and any metric source with one code path,
+where SQL would need a template per computation per source.
+
+**What the view did carry, and the pandas path dropped, is `same_concept`.** That matters:
+six of the nine companies with both 2017 and 2018 revenue changed XBRL concept at the ASC
+606 transition, Micron - the fastest grower at +49.55% - among them. B6's answer is a
+growth rate computed across a tag switch, which is the trap it sets and which X10 tests,
+and the system had no way to say so.
+
+So the warning is now a flag in `quant()`, raised for `change`, `percent_change` and
+`trend` when a ticker's rows do not share one `concept_used`:
+
+```
+(MU changed XBRL concept inside this span (SalesRevenueNet -> Revenues), so the two
+ ends are not strictly like for like)
+```
+
+It needs no query - `concept_used` is already on every fetched row. Checked on five cases:
+B6's span raises six flags, MU alone raises one naming both concepts, AMD and ORCL raise
+none, and a plain `value` lookup stays quiet.

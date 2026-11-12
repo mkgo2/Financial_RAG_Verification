@@ -18,3 +18,5 @@ data/llm_cache.sqlite
 __pycache__/
 .ipynb_checkpoints/
 ~$*
+# label_helper check output - regenerated every run
+reports/label_spans.csv

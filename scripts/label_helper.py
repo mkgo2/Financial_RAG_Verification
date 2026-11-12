@@ -559,7 +559,7 @@ def cmd_fill(q, sections, args):
     """
     import sqlite3
     from openpyxl import load_workbook
-    from openpyxl.styles import Font
+    from openpyxl.styles import Font, PatternFill
 
     # Excel holds an exclusive lock and leaves a ~$ file beside the workbook. Saying so
     # beats a PermissionError traceback from inside openpyxl's zip writer (O-25).
@@ -621,21 +621,65 @@ def cmd_fill(q, sections, args):
 
         totals[sheet] = (wrote_f, wrote_u, skipped, multi)
 
+    # Mark the rows a gold_quote is wanted on, so the labelling job is visible in the
+    # sheet rather than only in NOTES. needs_quote() is the same rule the pack generator
+    # uses: the qualitative route, or a narrative section. A hybrid row sectioned "any" is
+    # graded on SQL rows and has no passage to quote (D-43).
+    READY = PatternFill("solid", fgColor="FFF2CC")   # pack written, go and read it
+    WAITING = PatternFill("solid", fgColor="FCE4D6")  # wanted, but no pack yet
+    packs = set()
+    if os.path.isdir(PACK_DIR):
+        packs = {f[:-3] for f in os.listdir(PACK_DIR) if f.endswith(".md")}
+
+    marked = {}
+    for sheet in SHEETS:
+        ws = wb[sheet]
+        head = {c.value: c.column for c in ws[1]}
+        if "pack" not in head:
+            ws.cell(row=1, column=ws.max_column + 1).value = "pack"
+            head["pack"] = ws.max_column
+        col_id, col_p, col_g = head["question_id"], head["pack"], head["gold_quote"]
+        ready = waiting = 0
+
+        for row in range(2, ws.max_row + 1):
+            qid = ws.cell(row=row, column=col_id).value
+            hit = q[q["question_id"] == qid] if qid else q.iloc[0:0]
+            if hit.empty or not needs_quote(hit.iloc[0]):
+                continue
+            cell_g = ws.cell(row=row, column=col_g)
+            if qid in packs:
+                ws.cell(row=row, column=col_p).value = f"label_packs/{qid}.md"
+                cell_g.fill = READY
+                ready += 1
+            else:
+                ws.cell(row=row, column=col_p).value = "NEEDED - no pack yet"
+                cell_g.fill = WAITING
+                waiting += 1
+        marked[sheet] = (ready, waiting)
+
     # the schema sheet documents every column, so a new one belongs there too
     sc = wb["schema"]
-    if not any(sc.cell(row=i, column=1).value == "filing_url"
-               for i in range(2, sc.max_row + 1)):
-        n = sc.max_row + 1
-        sc.cell(row=n, column=1).value = "filing_url"
-        sc.cell(row=n, column=2).value = (
-            "clickable link to the FIRST filing chronologically. Where expected_filings "
-            "lists several, this is a starting point and not the only source - check the "
-            "full list there. Blank only where no filing resolves.")
+    documented = {sc.cell(row=i, column=1).value for i in range(2, sc.max_row + 1)}
+    for name, meaning in (
+            ("filing_url",
+             "clickable link to the FIRST filing chronologically. Where expected_filings "
+             "lists several, this is a starting point and not the only source - check the "
+             "full list there. Blank only where no filing resolves."),
+            ("pack",
+             "the reading pack under reports/ holding candidate passages with their "
+             "character spans. Filled only on rows that need a gold_quote, which are also "
+             "shaded in the gold_quote column. Blank means the row is graded on numbers.")):
+        if name not in documented:
+            n = sc.max_row + 1
+            sc.cell(row=n, column=1).value = name
+            sc.cell(row=n, column=2).value = meaning
 
     wb.save(EVAL_XLSX)
     for s, (f, u, k, m) in totals.items():
+        r, w = marked[s]
         print(f"{s:12s} expected_filings +{f:3d} | filing_url +{u:3d} "
-              f"({m} of them the first of several) | {k:3d} blank (no filing)")
+              f"({m} the first of several) | {k:3d} blank | "
+              f"gold_quote wanted on {r + w:2d} ({r} with a pack, {w} without)")
     print(f"\n-> {EVAL_XLSX}")
 
 

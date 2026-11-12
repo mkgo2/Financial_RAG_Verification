@@ -634,6 +634,18 @@ def quant(params):
         flags.append("some values were restated after their original filing")
     if "derived" in rows and rows["derived"].any():
         flags.append("some values are derived, not reported as a line item")
+    # D-53: a growth rate computed across a change of XBRL concept is not comparing like
+    # with like, and the deleted v_growth view was the only thing that said so. Six of the
+    # nine companies with 2017 and 2018 revenue switched concept at ASC 606, Micron - the
+    # fastest grower - among them, which is the trap B6 sets and X10 tests. `concept_used`
+    # is already on every fetched row, so this needs no query.
+    if "concept_used" in rows and comp in ("change", "percent_change", "trend"):
+        for tk, g in rows.groupby("ticker"):
+            used = list(dict.fromkeys(g.sort_values("calendar_year")["concept_used"].dropna()))
+            if len(used) > 1:
+                flags.append(f"{tk} changed XBRL concept inside this span "
+                             f"({' -> '.join(used)}), so the two ends are not strictly "
+                             f"like for like")
     notes = [n for n in rows.get("note", pd.Series(dtype=str)).dropna().unique() if n]
 
     # Every figure gets a citation key and a traceable source, so a numeric claim in the

@@ -186,9 +186,14 @@ CREATE INDEX ix_facts_metric ON financial_facts (metric, calendar_year);
 
 """## 3. Views - the arithmetic lives here, never in the LLM
 
-The router asks for "operating_margin" or "revenue growth"; SQL computes it. All views
-use the headline `value` (latest basis, split-adjusted), so a series is comparable
-across years as far as the filings allow (see NOTES.md O-10 for the limits).
+The router asks for "operating_margin"; SQL computes it. All views use the headline
+`value` (latest basis, split-adjusted), so a series is comparable across years as far as
+the filings allow (see NOTES.md O-10 for the limits).
+
+Growth is NOT a view. It is a computation the router names - change, percent_change,
+average, trend - applied in `quant()` over whatever rows the query returned, which works
+for any span and for ratio metrics too. A `v_growth` view existed and was deleted (D-53):
+year-on-year only, so it could not answer "2020 to 2025", and nothing read it.
 """
 
 wide_cols = ",\n    ".join(
@@ -218,19 +223,6 @@ FROM v_financials_wide;
 -- Year-on-year change for every stored metric. Joins on calendar_year - 1 explicitly,
 -- so a missing year yields no row instead of silently comparing across a gap.
 -- same_concept = 0 flags a tag change between the two years: check for a basis break.
-CREATE VIEW v_growth AS
-SELECT
-    cur.ticker, cur.metric, cur.calendar_year,
-    prev.value                                      AS prev_value,
-    cur.value                                       AS value,
-    cur.value - prev.value                          AS change_abs,
-    (cur.value - prev.value) / NULLIF(ABS(prev.value), 0) AS change_pct,
-    (cur.concept_used = prev.concept_used)          AS same_concept
-FROM financial_facts cur
-JOIN financial_facts prev
-  ON prev.ticker = cur.ticker
- AND prev.metric = cur.metric
- AND prev.calendar_year = cur.calendar_year - 1;
 """
 
 """## 4. Load"""
@@ -355,15 +347,6 @@ def metric_series(tickers, metric, start_year, end_year):
         ORDER BY f.ticker, f.calendar_year""",
         (*tickers, metric, start_year, end_year))
 
-
-def growth_series(tickers, metric, start_year, end_year):
-    """Year-on-year change of a stored metric."""
-    marks = ",".join("?" * len(tickers))
-    return q(f"""
-        SELECT * FROM v_growth
-        WHERE ticker IN ({marks}) AND metric = ? AND calendar_year BETWEEN ? AND ?
-        ORDER BY ticker, calendar_year""",
-        (*tickers, metric, start_year, end_year))
 
 
 RATIO_METRICS = [m for m, _, src, _ in METRICS if src == "view"]
