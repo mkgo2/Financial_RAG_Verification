@@ -156,7 +156,11 @@ from there rather than configured twice - a mismatch would silently return nonse
 """
 
 import chromadb
-from sentence_transformers import SentenceTransformer
+# sentence_transformers pulls in torch at import, which costs seconds on a GPU box and
+# fails outright where torch cannot load at all - this machine blocks its DLLs under an
+# Application Control policy. Neither the Gemini embedder nor the Gemini LLM needs it, so
+# importing it eagerly made a torch-free configuration impossible to run. Imported inside
+# the branch that actually builds a SentenceTransformer instead.
 
 conn = sqlite3.connect(DB_PATH)
 conn.row_factory = sqlite3.Row
@@ -168,22 +172,63 @@ NO_STORE = os.environ.get("CAPSTONE_NO_STORE", "0") == "1"
 
 collection = encoder = None
 EMBED_MODEL = QUERY_PREFIX = ""
+EMBED_DIMS = 0
+# Which embedder the QUERY must use is not a choice - it is whatever built the collection,
+# read from the collection's own metadata. A query embedded by a different model than the
+# documents produces a vector in an unrelated space, and cosine distance over it returns
+# confident nonsense rather than an error, so this is never configured by hand (D-33).
+QUERY_BACKEND = "none"
 if NO_STORE:
     print("CAPSTONE_NO_STORE=1: no vector store, retrieval disabled (router only)")
 else:
     collection = chromadb.PersistentClient(path=CHROMA_DIR).get_collection(COLLECTION)
     EMBED_MODEL = collection.metadata["model"]
+    EMBED_DIMS = int(collection.metadata.get("dimensions") or 0)
+    QUERY_BACKEND = "gemini" if EMBED_MODEL.startswith("gemini-") else "local"
     QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
                     if "bge" in EMBED_MODEL else "")
+    if QUERY_BACKEND == "local":
 # The encoder embeds ONE short query per question and is then idle, but on CUDA it holds
 # ~1.3 GB for the rest of the run - memory the local LLM needs for attention. On CPU that
 # single call costs tens of milliseconds and the vectors are the same, so it goes to the
 # CPU by default whenever a local LLM will share the card (I-40).
-    EMBED_DEVICE = os.environ.get("CAPSTONE_EMBED_DEVICE") or (
-        "cpu" if LLM_BACKEND == "local" else None)
-    encoder = SentenceTransformer(EMBED_MODEL, device=EMBED_DEVICE)
-    print(f"query encoder on {EMBED_DEVICE or 'auto'}")
+        EMBED_DEVICE = os.environ.get("CAPSTONE_EMBED_DEVICE") or (
+            "cpu" if LLM_BACKEND == "local" else None)
+        from sentence_transformers import SentenceTransformer
+        encoder = SentenceTransformer(EMBED_MODEL, device=EMBED_DEVICE)
+        print(f"query encoder {EMBED_MODEL} on {EMBED_DEVICE or 'auto'}")
+    else:
+        print(f"query encoder {EMBED_MODEL} via API ({EMBED_DIMS} dims)")
 reranker = None
+
+
+def embed_query(question):
+    """-> one query vector in the SAME space as the collection's documents.
+
+    The two backends are asymmetric in opposite ways, and both asymmetries are required.
+    bge wants an instruction on the query and none on the document, which is why
+    QUERY_PREFIX is prepended here and not in path_a_embed. Gemini takes no prefix and
+    expects the asymmetry as a task_type instead: RETRIEVAL_QUERY here against the
+    RETRIEVAL_DOCUMENT the store was built with. Using the document task type for a query
+    silently costs recall - it is not an error, just a worse vector.
+    """
+    if QUERY_BACKEND == "local":
+        return encoder.encode([QUERY_PREFIX + question],
+                              normalize_embeddings=True).tolist()
+    from google import genai
+    from google.genai import types
+    key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    client = genai.Client(api_key=key)
+    r = client.models.embed_content(
+        model=EMBED_MODEL, contents=[question],
+        config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY",
+                                        output_dimensionality=EMBED_DIMS))
+    # Below the model's native 3072 dimensions Gemini does NOT return unit vectors, and
+    # cosine distance assumes unit length. path_a_embed normalises the documents for the
+    # same reason; a query left un-normalised would be scored against them inconsistently.
+    v = list(r.embeddings[0].values)
+    n = sum(x * x for x in v) ** 0.5
+    return [[x / n for x in v] if n else v]
 
 
 def get_reranker():
@@ -823,9 +868,10 @@ def retrieve(question, params, k=None):
     where = where[0] if len(where) == 1 else ({"$and": where} if where else None)
     trace("retrieve", "metadata filter built from the router params", where)
 
-    trace("retrieve", "text actually embedded (BGE prefix + raw question)",
+    how = "bge prefix + question" if QUERY_PREFIX else "raw question, task_type asymmetry"
+    trace("retrieve", f"text actually embedded ({QUERY_BACKEND}: {how})",
           QUERY_PREFIX + question)
-    q = encoder.encode([QUERY_PREFIX + question], normalize_embeddings=True).tolist()
+    q = embed_query(question)
     trace("retrieve", f"query vector: {len(q[0])} dims, first 8",
           [round(x, 4) for x in q[0][:8]])
     n_fetch = RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K
