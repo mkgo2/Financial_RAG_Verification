@@ -2465,3 +2465,40 @@ an existing span would have corrupted gold already in use.
 
 The shape is I-44's, three more times. A marker read as data, an absence read as a failure,
 and a stale read reported as a rejection.
+
+### O-28 - `expected_value` holds five different kinds of thing, and only one is a figure
+
+Found while composing answer text from the column, which is no longer done (that work was
+dropped as unnecessary once answer correctness became a hand-marked 1/0 column). The
+findings are about the **sheet**, not about that mechanism, so they outlive it - and they
+matter directly when marking `answer_correct`, because on these rows `expected_value` is
+not the thing to compare an answer against.
+
+Of 63 rows with a non-empty `expected_value`:
+
+| shape | rows | what the cell holds | what the answer actually has to say |
+|---|---|---|---|
+| plain scalar | 36 | a number in `expected_unit` | the figure |
+| non-numeric | 23 | per-company text, e.g. `AMZN 55021000000` | a comparison across companies |
+| `trend` | 5 | a whole series, `2020=9.76e+09; 2021=...` | the *shape* of the series |
+| `value` + `tickers=ALL` | B3 and kin | the winning figure only | **a company name, which is nowhere in the row** |
+| `change` on a `ratio` | X1, H3 | a fraction | percentage **points**, not percent |
+
+Three consequences worth holding on to:
+
+**B3 cannot be graded against `expected_value` at all.** *"Which of the ten companies had
+the highest operating margin in 2024?"* stores `0.6241`. A system that answers "62.4%"
+without naming the company has not answered the question, and a system that names the wrong
+company while quoting the right figure would match the cell exactly. The label is a check
+on the figure, not on the answer.
+
+**A change in a ratio is in percentage points.** `X1` stores `0.4216` for a move in MU's
+operating margin. "Rose 42.2%" and "rose 42.2 percentage points" are different claims and
+only the second is true. Marking an answer that says the first as correct would bake the
+error into the results.
+
+**H22 should be re-labelled or retired before it is marked.** It asks for the percent change
+in MU gross margin from 2022 to 2023, over a series that crosses zero, giving -120.2%.
+Arithmetically correct, nearly meaningless as prose, and unfair to score an answer against.
+Same family as the open point on the unweighted arithmetic mean: the computation is defined,
+and defined wrongly for this data.
