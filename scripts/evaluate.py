@@ -119,6 +119,105 @@ def score_router(row, pred):
     return out
 
 
+SPANS_CSV = os.path.join(REPORTS, "label_spans.csv")
+chunk_gold_by_qid = {}        # question_id -> set of gold chunk ids
+
+
+def chunk_gold():
+    """question_id -> the chunk ids a correct retrieval must surface.
+
+    Written by `label_helper check`, which locates each gold_quote in its section file
+    and keeps the chunks whose character range overlaps the span. Only rows it actually
+    found count: a NOT FOUND quote has no span, and scoring against an empty set would
+    silently mark every run perfect on that question.
+
+    Filing-level recall is nearly saturated - the metadata filter pins ticker, year and
+    section before ranking, so most questions have one candidate filing and every
+    configuration scores alike. Chunk level is where the embedders separate.
+    """
+    if not os.path.exists(SPANS_CSV):
+        print(f"no {os.path.basename(SPANS_CSV)} - chunk scoring off "
+              f"(run: python scripts/label_helper.py check)")
+        return {}
+    s = pd.read_csv(SPANS_CSV)
+    found = s[s["status"] == "found"]
+    gold = {}
+    for qid, g in found.groupby("question_id"):
+        ids = {c.strip() for cell in g["gold_chunk_ids"].dropna()
+               for c in str(cell).split(";") if c.strip()}
+        if ids:
+            gold[qid] = ids
+    unfound = sorted(set(s[s["status"].astype(str).str.startswith(("NOT FOUND", "TOO SHORT"))]
+                         ["question_id"]))
+    print(f"chunk gold for {len(gold)} question(s)"
+          + (f"; {len(unfound)} unresolved and excluded: {', '.join(unfound[:6])}"
+             if unfound else ""))
+    return gold
+
+
+JUDGE_PROMPT = """Judge whether the ANSWER is correct, using the REFERENCE as the truth.
+
+QUESTION: {question}
+
+REFERENCE (correct):
+{gold}
+
+ANSWER (to judge):
+{got}
+
+Rules:
+- Judge the substance, not the wording. Different phrasing of the same facts is correct.
+- A figure that differs from the reference is incorrect, however small the difference.
+- Omitting something the reference states is partial, not incorrect.
+- Adding a claim the reference does not support is incorrect.
+- If the reference says the question cannot be answered, then declining is correct and
+  attempting an answer is incorrect.
+
+Reply with exactly this JSON and nothing else:
+{{"verdict": one of ["correct", "partial", "incorrect"],
+  "why": "one short sentence"}}"""
+
+JUDGE_SYSTEM = ("You grade answers against a reference. You never answer the question "
+                "yourself. You reply with one JSON object and nothing else.")
+
+
+def judge_answers(df, limit=None):
+    """Score the generated answers against gold_answer with an LLM.
+
+    Run as its own pass over a saved run, so the judge can be a DIFFERENT model from the
+    one under test - set CAPSTONE_LLM_BACKEND for this invocation. A model grading its
+    own output is not evidence, and the run file records which model judged.
+    """
+    gold = {r["question_id"]: r["gold_answer"]
+            for _, r in load_questions().iterrows()
+            if isinstance(r.get("gold_answer"), str) and r["gold_answer"].strip()}
+    todo = df[df["answer"].notna() & df["question_id"].isin(gold)]
+    if limit:
+        todo = todo.head(limit)
+    print(f"judging {len(todo)} answer(s) with {qa.LLM_BACKEND} "
+          f"({qa.LOCAL_LLM if qa.LLM_BACKEND == 'local' else qa.GEMINI_LLM})")
+    if not len(todo):
+        print("  nothing to judge: needs both a gold_answer and a generated answer")
+        return df
+
+    verdicts, whys = {}, {}
+    for n, (_, r) in enumerate(todo.iterrows(), 1):
+        out = qa.llm_json(JUDGE_PROMPT.format(question=r["question"],
+                                              gold=gold[r["question_id"]],
+                                              got=r["answer"]),
+                          system=JUDGE_SYSTEM) or {}
+        v = str(out.get("verdict", "")).lower()
+        verdicts[r["question_id"]] = v if v in ("correct", "partial", "incorrect") else "unparsed"
+        whys[r["question_id"]] = str(out.get("why", ""))[:200]
+        if n % 10 == 0 or n == len(todo):
+            print(f"  {n}/{len(todo)}")
+
+    df["answer_verdict"] = df["question_id"].map(verdicts)
+    df["answer_why"] = df["question_id"].map(whys)
+    df["judged_by"] = qa.LOCAL_LLM if qa.LLM_BACKEND == "local" else qa.GEMINI_LLM
+    return df
+
+
 def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
     """Filing-level: did any passage come from a filing that can answer the question.
 
@@ -139,6 +238,20 @@ def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
     out["first_gold_rank"] = rank
     out["top6_filings"] = "; ".join(dict.fromkeys(got[:6]))
 
+    # Chunk level, where the embedders actually differ. Scored only where a gold_quote
+    # resolved: a question with no chunk gold is left blank rather than counted as a
+    # miss, so the denominator is the labelled set and not the whole sheet.
+    cg = (chunk_gold_by_qid or {}).get(row["question_id"])
+    if cg:
+        ids = [h["chunk_id"] for h in hits]
+        out["n_gold_chunks"] = len(cg)
+        for k in ks:
+            out[f"chunk_recall@{k}"] = any(c in cg for c in ids[:k])
+            out[f"chunk_precision@{k}"] = sum(c in cg for c in ids[:k]) / max(1, len(ids[:k]))
+        crank = next((i + 1 for i, c in enumerate(ids) if c in cg), None)
+        out["chunk_mrr"] = 1 / crank if crank else 0.0
+        out["first_gold_chunk_rank"] = crank
+
     # gold_rank is read off the WHOLE shortlist, before the top_k cut and the per-filing
     # cap, which is what makes a miss explainable: rank 9 with top_k 6 means retrieval
     # found it and truncation lost it, while a blank means it was never surfaced at all.
@@ -155,7 +268,9 @@ def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
 
 """## 4. The run"""
 
-def run(limit=None, groups=None, router_only=False, label=None):
+def run(limit=None, groups=None, router_only=False, label=None, answers=False):
+    global chunk_gold_by_qid
+    chunk_gold_by_qid = {} if router_only else chunk_gold()
     questions = load_questions(limit, groups)
     backend = qa.LLM_BACKEND
     model = qa.LOCAL_LLM if backend == "local" else qa.GEMINI_LLM
@@ -179,6 +294,16 @@ def run(limit=None, groups=None, router_only=False, label=None):
             rec.update(score_retrieval(row, hits, candidates))
             rec["retrieved"] = "; ".join(h["chunk_id"] for h in hits)
             rec["retrieve_seconds"] = round(time.time() - t, 2)
+
+        if answers:
+            # The whole pipeline, synthesis included. Much slower - this is the run that
+            # takes an hour - so it is opt-in, and the answer is stored for a later
+            # --judge pass rather than graded here, where the model under test would be
+            # grading itself.
+            t = time.time()
+            tr = qa.answer(row["question"], verbose=False)
+            rec["answer"] = tr["answer"]
+            rec["answer_seconds"] = round(time.time() - t, 2)
 
         rec.update(run=run_id, llm=model, embedder=embedder, reranker=rerank_name)
         rows.append(rec)
@@ -284,9 +409,28 @@ if __name__ == "__main__":
     ap.add_argument("--limit", type=int, help="first N questions, for a smoke run")
     ap.add_argument("--groups", nargs="*", help="quant | qualitative | hybrid")
     ap.add_argument("--label", help="name for the output files")
+    ap.add_argument("--answers", action="store_true",
+                    help="also generate an answer per question (slow); store it for --judge")
+    ap.add_argument("--judge", metavar="CSV",
+                    help="grade the answers in a saved run against gold_answer, using the "
+                         "CURRENT backend - set CAPSTONE_LLM_BACKEND to a model other "
+                         "than the one that produced them")
     args = ap.parse_args()
 
-    df, run_id, config = run(args.limit, args.groups, args.router_only, args.label)
+    if args.judge:
+        path = args.judge if os.path.isabs(args.judge) else os.path.join(ROOT, args.judge)
+        df = judge_answers(pd.read_csv(path), args.limit)
+        df.to_csv(path, index=False)
+        if "answer_verdict" in df:
+            v = df["answer_verdict"].value_counts()
+            n = int(v.sum())
+            print("answer verdicts: " + ", ".join(f"{k} {c} ({c / n:.0%})"
+                                                  for k, c in v.items()))
+        print(f"-> {path}")
+        raise SystemExit(0)
+
+    df, run_id, config = run(args.limit, args.groups, args.router_only, args.label,
+                             args.answers)
     s = summarise(df, config)
     report(s)
 
