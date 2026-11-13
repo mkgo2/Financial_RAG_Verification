@@ -55,13 +55,44 @@ REPORTS = qa.REPORTS_DIR
 
 """## 2. The labelled set"""
 
-def load_questions(limit=None, groups=None):
+def load_questions(limit=None, groups=None, ids=None, labelled=False):
     sheets = pd.read_excel(EVAL_XLSX, sheet_name=None)
     frames = [sheets[s] for s in ("quant", "qualitative", "hybrid") if s in sheets]
     df = pd.concat(frames, ignore_index=True)
+    df["question_id"] = df["question_id"].astype(str).str.strip()
     if groups:
         df = df[df["group"].isin(groups)]
+    if ids:
+        df = df[df["question_id"].isin([i.strip() for i in ids])]
+    if labelled:
+        # Only the questions with gold chunks. Retrieval metrics on an unlabelled question
+        # are not zero, they are absent - averaging over the whole set would divide real
+        # hits by a denominator of questions that cannot be scored at all.
+        have = set(chunk_gold())
+        df = df[df["question_id"].isin(have)]
     return df.head(limit) if limit else df
+
+
+def params_from_sheet(row):
+    """The retrieval parameters the ROUTER should have produced, taken from the labels.
+
+    Isolates the embedder. Driving retrieval from a live router means the LLM picks the
+    metadata filter, and the router is not deterministic - so a difference between two runs
+    cannot be attributed to the embedder rather than to the router having chosen a different
+    year or section that time. For a controlled comparison the filter has to be fixed, and
+    the sheet is where the correct filter is already written down.
+
+    This measures the retriever given a correct filter, which is an upper bound on what the
+    end-to-end system achieves, not a substitute for it: the router's own errors are scored
+    separately by score_router, and a full run with --answers still uses the real router.
+    """
+    sec = str(row.get("expected_section", "any") or "any").strip().lower()
+    return dict(tickers=as_list(row.get("expected_tickers")),
+                section=sec if sec in ("mda", "risk_factors") else "any",
+                start_year=as_year(row.get("expected_start_year")),
+                end_year=as_year(row.get("expected_end_year")),
+                computation=str(row.get("expected_computation", "") or "").strip().lower(),
+                metric=str(row.get("expected_metric", "") or "").strip())
 
 
 def as_list(cell):
@@ -222,8 +253,8 @@ def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
     """Filing-level: did any passage come from a filing that can answer the question.
 
     This measures the metadata path - ticker, year and section filtering - rather than
-    the embedder, because a correct filing with the wrong paragraph still scores. Chunk
-    level, which is the embedder's own score, needs `gold_quote` and is not computed yet.
+    the embedder, because a correct filing with the wrong paragraph still scores. The
+    chunk-level block below is the embedder's own score, and is the one to compare runs on.
     """
     gold = set(as_list(row.get("expected_filings")))
     if not gold or not hits:
@@ -268,27 +299,40 @@ def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
 
 """## 4. The run"""
 
-def run(limit=None, groups=None, router_only=False, label=None, answers=False):
+def run(limit=None, groups=None, router_only=False, label=None, answers=False,
+        ids=None, labelled=False, retrieval_only=False):
     global chunk_gold_by_qid
     chunk_gold_by_qid = {} if router_only else chunk_gold()
-    questions = load_questions(limit, groups)
+    questions = load_questions(limit, groups, ids=ids, labelled=labelled)
     backend = qa.LLM_BACKEND
     model = qa.LOCAL_LLM if backend == "local" else qa.GEMINI_LLM
-    run_id = label or f"{backend}_{model.split('/')[-1]}_{time.strftime('%Y%m%d_%H%M')}"
-    print(f"{len(questions)} questions | backend={backend} model={model} | "
-          f"router_only={router_only} reranker={qa.USE_RERANKER}")
-
     embedder = qa.EMBED_MODEL or "none"
+    if retrieval_only:
+        # No LLM is touched, so no router variance and no token spend. The run is named
+        # after the EMBEDDER, because that is the only thing varying between runs.
+        model = "none (retrieval only)"
+        run_id = label or f"retrieval_{embedder.split('/')[-1]}_{time.strftime('%Y%m%d_%H%M')}"
+    else:
+        run_id = label or f"{backend}_{model.split('/')[-1]}_{time.strftime('%Y%m%d_%H%M')}"
+    print(f"{len(questions)} questions | embedder={embedder} | llm={model} | "
+          f"router_only={router_only} retrieval_only={retrieval_only} "
+          f"reranker={qa.USE_RERANKER}")
+
     rerank_name = qa.RERANK_MODEL if qa.USE_RERANKER else "none"
     rows, t0 = [], time.time()
     for i, (_, row) in enumerate(questions.iterrows(), 1):
         t = time.time()
-        pred = qa.route(row["question"])
-        rec = dict(question_id=row["question_id"], group=row["group"],
-                   question=row["question"], **score_router(row, pred))
-        rec["router_seconds"] = round(time.time() - t, 2)
+        if retrieval_only:
+            pred = params_from_sheet(row)
+            rec = dict(question_id=row["question_id"], group=row["group"],
+                       question=row["question"])
+        else:
+            pred = qa.route(row["question"])
+            rec = dict(question_id=row["question_id"], group=row["group"],
+                       question=row["question"], **score_router(row, pred))
+            rec["router_seconds"] = round(time.time() - t, 2)
 
-        if not router_only and pred["route"] in ("qualitative", "hybrid"):
+        if retrieval_only or (not router_only and pred["route"] in ("qualitative", "hybrid")):
             t = time.time()
             hits, candidates = qa.retrieve(row["question"], pred)
             rec.update(score_retrieval(row, hits, candidates))
@@ -308,12 +352,31 @@ def run(limit=None, groups=None, router_only=False, label=None, answers=False):
         rec.update(run=run_id, llm=model, embedder=embedder, reranker=rerank_name)
         rows.append(rec)
         if i % 10 == 0 or i == len(questions):
-            ok = sum(r["route_correct"] for r in rows)
-            print(f"  {i:>3}/{len(questions)}  route {ok}/{i} = {ok / i:.0%}  "
-                  f"({time.time() - t0:.0f}s)")
+            if retrieval_only:
+                # Read the k off the record rather than naming one: score_retrieval's ks
+                # are (1, 3, 6), and asking for a hardcoded chunk_recall@5 returned None
+                # on every row, which printed as 0% while the metrics underneath were
+                # correct. A missing key must not look like a failing metric.
+                kk = [c for c in rows[0] if c.startswith("chunk_recall@")]
+                key = max(kk, key=lambda c: int(c.split("@")[1])) if kk else None
+                if key:
+                    hit = sum(bool(r.get(key)) for r in rows)
+                    print(f"  {i:>3}/{len(questions)}  {key} {hit}/{i} = "
+                          f"{hit / i:.0%}  ({time.time() - t0:.0f}s)")
+                else:
+                    print(f"  {i:>3}/{len(questions)}  no chunk gold "
+                          f"({time.time() - t0:.0f}s)")
+            else:
+                ok = sum(r["route_correct"] for r in rows)
+                print(f"  {i:>3}/{len(questions)}  route {ok}/{i} = {ok / i:.0%}  "
+                      f"({time.time() - t0:.0f}s)")
 
     return pd.DataFrame(rows), run_id, dict(
         backend=backend, model=model, router_only=router_only,
+        retrieval_only=retrieval_only,
+        # The embedder and the collection are what a comparison varies, so they belong in
+        # the config of every run, not only in the per-question rows.
+        embedder=embedder, collection=qa.COLLECTION, embed_dims=qa.EMBED_DIMS,
         reranker=qa.RERANK_MODEL if qa.USE_RERANKER else "none",
         top_k=qa.TOP_K, retrieve_k=qa.RETRIEVE_K, max_per_filing=qa.MAX_PER_FILING,
         route_guard=qa.ROUTE_GUARD, questions=len(questions))
@@ -323,6 +386,41 @@ def run(limit=None, groups=None, router_only=False, label=None, answers=False):
 Reported per group as well as overall: a system can route lookups perfectly and still
 fail every hybrid, and one number hides that.
 """
+
+def _retrieval_summary(df, s):
+    """Fill s["retrieval"] - filing level, then chunk level.
+
+    Both are reported because they answer different questions and can disagree. Filing
+    recall measures the metadata filter and is close to saturated by design: the filter
+    pins ticker, year and section before anything is ranked. Chunk recall measures the
+    embedder, is scored only where a gold_quote resolved, and is the number to compare
+    two collections on.
+    """
+    def m(col, frame):
+        return (round(float(frame[col].mean()), 4)
+                if col in frame and frame[col].notna().any() else None)
+
+    if "recall@6" in df:
+        r = df[df["recall@6"].notna()]
+        s["retrieval"] = {"n_scored": len(r),
+                          **{k: m(k, r) for k in ("recall@1", "recall@3", "recall@6",
+                                                  "precision@6", "mrr", "gold_rank")},
+                          "gold_in_shortlist": (round(float(r["gold_rank"].notna().mean()), 4)
+                                                if "gold_rank" in r else None),
+                          "wrong_company": int(r["wrong_company"].sum())
+                          if "wrong_company" in r else None}
+    if "chunk_recall@6" in df:
+        c = df[df["chunk_recall@6"].notna()]
+        s["chunks"] = {"n_scored": len(c),
+                       "n_gold_chunks": int(c["n_gold_chunks"].sum())
+                       if "n_gold_chunks" in c else None,
+                       **{k: m(k, c) for k in ("chunk_recall@1", "chunk_recall@3",
+                                               "chunk_recall@6", "chunk_precision@6",
+                                               "chunk_mrr", "first_gold_chunk_rank")},
+                       "missed": c.loc[~c["chunk_recall@6"].astype(bool),
+                                       "question_id"].tolist()}
+    return s
+
 
 def summarise(df, config):
     def mean(col, frame=None):
@@ -346,6 +444,13 @@ def summarise(df, config):
 
     # Abstention is scored as its own classification, because the cost is asymmetric: a
     # false "unsupported" on an answerable question is the damaging error (I-39, I-41).
+    # A retrieval-only run calls no router, so there is no prediction to classify - the
+    # section is omitted rather than filled with zeros that would read as perfect
+    # abstention on a run that never attempted it.
+    if "predicted_route" not in df:
+        s.pop("abstention")
+        s.pop("router")
+        return _retrieval_summary(df, s)
     exp_u = df["expected_route"] == "unsupported"
     got_u = df["predicted_route"] == "unsupported"
     tp, fp, fn = int((exp_u & got_u).sum()), int((~exp_u & got_u).sum()), int((exp_u & ~got_u).sum())
@@ -356,15 +461,7 @@ def summarise(df, config):
         "recall": round(tp / (tp + fn), 4) if tp + fn else None,
         "false_abstention_ids": df.loc[~exp_u & got_u, "question_id"].tolist()}
 
-    if "recall@6" in df:
-        r = df[df["recall@6"].notna()]
-        s["retrieval"] = {"n_scored": len(r),
-                          **{k: mean(k, r) for k in ("recall@1", "recall@3", "recall@6",
-                                                     "precision@6", "mrr", "gold_rank")},
-                          "gold_in_shortlist": (round(float(r["gold_rank"].notna().mean()), 4)
-                                                if "gold_rank" in r else None),
-                          "wrong_company": int(r["wrong_company"].sum())
-                          if "wrong_company" in r else None}
+    _retrieval_summary(df, s)
 
     # The 4x4 the report needs: which route gets confused with which.
     s["confusion"] = (df.groupby(["expected_route", "predicted_route"]).size()
@@ -372,7 +469,38 @@ def summarise(df, config):
     return s
 
 
+def report_chunks(s):
+    """The embedder's own scoreboard. Printed by every run that had chunk gold."""
+    c = s.get("chunks")
+    if not c:
+        return
+    cfg = s["config"]
+    print(f"\n{'=' * 70}\nCHUNK RETRIEVAL  -  embedder {cfg.get('embedder')}, "
+          f"reranker {cfg.get('reranker')}")
+    print(f"  questions scored        {c['n_scored']}  "
+          f"({c['n_gold_chunks']} gold chunks between them)")
+    for k in ("chunk_recall@1", "chunk_recall@3", "chunk_recall@6"):
+        if c.get(k) is not None:
+            print(f"  {k:<23} {c[k]:.1%}")
+    if c.get("chunk_precision@6") is not None:
+        print(f"  {'chunk_precision@6':<23} {c['chunk_precision@6']:.1%}")
+    if c.get("chunk_mrr") is not None:
+        print(f"  {'chunk_mrr':<23} {c['chunk_mrr']:.3f}")
+    if c.get("first_gold_chunk_rank") is not None:
+        print(f"  {'mean rank of first hit':<23} {c['first_gold_chunk_rank']:.2f}")
+    if c["missed"]:
+        print(f"  missed entirely         {', '.join(c['missed'])}")
+
+
 def report(s):
+    if "router" not in s:
+        # Retrieval-only: no router ran, so there is nothing to report above the chunks.
+        report_chunks(s)
+        r = s.get("retrieval") or {}
+        if r.get("recall@6") is not None:
+            print(f"\nFILING RETRIEVAL (metadata filter, near-saturated by design)")
+            print(f"  recall@6                {r['recall@6']:.1%}  (n={r['n_scored']})")
+        return
     print(f"\n{'=' * 70}\nROUTER")
     print(f"  route accuracy          {s['router']['route_accuracy']:.1%}"
           f"   (before guard {s['router']['route_accuracy_before_guard']:.1%}, "
@@ -398,6 +526,7 @@ def report(s):
               f"recall@6 {r['recall@6']:.1%}")
         print(f"  precision@6 {r['precision@6']:.1%}   MRR {r['mrr']:.3f}   "
               f"wrong company {r['wrong_company']}")
+    report_chunks(s)
     print("=" * 70)
 
 """## 6. Entry point"""
@@ -415,6 +544,14 @@ if __name__ == "__main__":
                     help="grade the answers in a saved run against gold_answer, using the "
                          "CURRENT backend - set CAPSTONE_LLM_BACKEND to a model other "
                          "than the one that produced them")
+    ap.add_argument("--ids", nargs="*", help="only these question_ids")
+    ap.add_argument("--labelled", action="store_true",
+                    help="only the questions that have gold chunks")
+    ap.add_argument("--retrieval-only", action="store_true",
+                    help="skip the router and the LLM entirely: retrieve with the "
+                         "parameters the sheet says are correct, and score chunk recall. "
+                         "This is the controlled embedder comparison - no LLM is called, "
+                         "so nothing varies between runs except the collection")
     args = ap.parse_args()
 
     if args.judge:
@@ -430,7 +567,8 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     df, run_id, config = run(args.limit, args.groups, args.router_only, args.label,
-                             args.answers)
+                             args.answers, ids=args.ids, labelled=args.labelled,
+                             retrieval_only=args.retrieval_only)
     s = summarise(df, config)
     report(s)
 

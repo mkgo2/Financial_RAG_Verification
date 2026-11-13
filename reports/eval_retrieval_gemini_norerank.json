@@ -1,0 +1,46 @@
+{
+  "config": {
+    "backend": "gemini",
+    "model": "none (retrieval only)",
+    "router_only": false,
+    "retrieval_only": true,
+    "embedder": "gemini-embedding-001",
+    "collection": "filings_10k_gemini_gemini-embedding-001",
+    "embed_dims": 1536,
+    "reranker": "none",
+    "top_k": 6,
+    "retrieve_k": 30,
+    "max_per_filing": 0,
+    "route_guard": true,
+    "questions": 9
+  },
+  "by_group": {
+    "hybrid": {
+      "n": 9,
+      "route_accuracy": null
+    }
+  },
+  "parameters": {},
+  "retrieval": {
+    "n_scored": 9,
+    "recall@1": 1.0,
+    "recall@3": 1.0,
+    "recall@6": 1.0,
+    "precision@6": 1.0,
+    "mrr": 1.0,
+    "gold_rank": 1.0,
+    "gold_in_shortlist": 1.0,
+    "wrong_company": 0
+  },
+  "chunks": {
+    "n_scored": 9,
+    "n_gold_chunks": 15,
+    "chunk_recall@1": 0.3333,
+    "chunk_recall@3": 0.6667,
+    "chunk_recall@6": 1.0,
+    "chunk_precision@6": 0.2037,
+    "chunk_mrr": 0.537,
+    "first_gold_chunk_rank": 2.7778,
+    "missed": []
+  }
+}
