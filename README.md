@@ -178,6 +178,52 @@ The retrieval knobs read from the environment too, so a sweep needs no edit:
 `CAPSTONE_PASSAGE_CHARS` and `CAPSTONE_TOP_K` are also the levers on prompt length if the
 GPU runs short - lowering either shortens the synthesis prompt directly.
 
+### The retrieval comparison, and why the BGE arm has to run on Colab
+
+`evaluate.py --retrieval-only` scores the embedder on its own. It calls **no LLM**: the
+metadata filter comes from the sheet's `expected_*` columns rather than from the router, so
+nothing varies between two runs except the collection. Each arm costs seconds and, for the
+local embedder, nothing at all.
+
+The Gemini arm runs anywhere, because the query is an API call. The BGE arm needs
+`sentence_transformers`, so it needs torch - which **cannot load on the Windows machine**,
+where an Application Control policy blocks its DLLs. That is the only reason this arm lives
+on Colab; nothing about the evaluation requires a GPU, and CPU is fine for one short query
+per question.
+
+On Colab, after the bootstrap cell has cloned the repo and mounted Drive, in a cell:
+
+```
+!cd /content/capstone-code && \
+  CAPSTONE_COLLECTION=filings_10k_local_bge-large-en-v1-5 \
+  CAPSTONE_RERANK=0 \
+  python scripts/evaluate.py --retrieval-only --labelled --label retrieval_bge_norerank
+```
+
+The run needs `data/chroma` and `data/chunks.csv` from Drive, and `reports/label_spans.csv`,
+which is **gitignored** - it is derived, so a fresh clone has to rebuild it from the
+workbook before scoring:
+
+```
+!cd /content/capstone-code && python scripts/label_helper.py check
+```
+
+Copy `reports/eval_retrieval_bge_norerank.*` back to Drive, and the two arms are directly
+comparable: same questions, same gold chunks, same filter.
+
+The four arms worth running, cheapest first - `--labelled` restricts every one of them to
+the questions that have gold chunks, so they share a denominator:
+
+| collection | `CAPSTONE_RERANK` | what it isolates |
+|---|---|---|
+| `..._gemini_gemini-embedding-001` | `0` | the API embedder alone |
+| `..._local_bge-large-en-v1-5` | `0` | the open-weights embedder alone |
+| either | `1` | what the cross-encoder adds on top |
+
+Only the collection and the reranker flag change. The LLM does not enter a retrieval-only
+run at all, which is what makes these four a controlled comparison rather than four runs
+that happen to differ.
+
 ## Conventions worth knowing
 
 - **Do not open the pipeline CSVs in Excel.** Excel rewrites dates (`2016-12-31` ->
@@ -203,18 +249,56 @@ publish a personal address in commit metadata.
 Colab clones this repo to `/content/capstone-code` and keeps data on Drive - never the
 other way round. The code is disposable and the data is not.
 
-## Status (2026-10-29)
+## Status (2026-11-13)
 
 **Working:** filings index, XBRL financials (verified at three levels), SQLite, section
 extraction, chunking, the router and both answer paths, synthesis, numeric citations with
-full provenance (NOTES D-44 to D-49), a 150-question evaluation set with `expected_filings`
-complete on the `quant` sheet, and `scripts/label_helper.py` for hand-labelling.
+full provenance (NOTES D-44 to D-49), `scripts/label_helper.py` for hand-labelling, and
+`scripts/evaluate.py` scoring retrieval at chunk level and grading answers against
+`gold_answer` with a judge that can be a different model from the one under test.
 
-**Blocked:** the vector store. `data/chroma` is empty, so the qualitative and hybrid routes
-- 110 of the 150 questions - cannot run until `path_a_embed.py` completes (NOTES O-17).
+**Both vector stores are built.** O-17 is closed. `data/chroma` holds two collections over
+the same 6,986 chunks, with identical `chunk_id` sets - so one set of gold chunk ids scores
+against both, and the embedder comparison is a controlled one:
 
-**Not started:** the gold quotes and answers (51 of them, NOTES D-43), the evaluation
-harness that runs the question set end to end, and the UI.
+| collection | model | dims |
+|---|---|---|
+| `filings_10k_local_bge-large-en-v1-5` | BAAI/bge-large-en-v1.5 | 1024 |
+| `filings_10k_gemini_gemini-embedding-001` | gemini-embedding-001 | 1536 |
+
+The Gemini build needs a billed API key: one batch of 50 chunks is ~32k tokens against a
+30k/min free-tier cap, so it cannot complete on the free tier at any pace (I-45). It cost
+about $0.51 once. Question *runs* are far cheaper, ~$0.45 per 125 questions, and the free
+tier's daily request cap is what makes it unsuitable for them, not the price.
+
+**The evaluation set is 125 questions** - 40 quant, 40 qualitative, 45 hybrid - after
+pruning. `expected_filings` is complete on all three sheets. By expected route: 40
+unsupported, 31 qualitative, 29 quantitative, 25 hybrid. Earlier notes describing 150 or
+126 questions are historical; the workbook is the authority, and NOTES Step 13 records the
+set as originally generated.
+
+**In progress: the gold quotes.** Hand-written, by design - they are the one thing in the
+project that must not be generated. `label_helper check` converts each pasted passage into
+character spans and the chunk ids that overlap them, into `reports/label_spans.csv`, which
+is what `evaluate.py` scores against.
+
+| | rows | labelled | left |
+|---|---|---|---|
+| need a real gold passage | 50 | 9 (15 spans, 13 chunks) | **41** |
+| unsupported - need no passage | 40 | 5 | 35 |
+| need neither (lookup / arithmetic, evidence is a SQL row) | 35 | - | - |
+
+The 41 are the work that gates the matrix: 30 qualitative, 10 hybrid, 1 quant. The
+unsupported rows are tested on *abstention*, not retrieval, so they need no gold chunks and
+a blank cell costs nothing - a short reason in `gold_quote` ("company out of scope") is
+documentation for the write-up, and `check` records it without searching for it (I-46).
+
+Paste from anywhere - the matcher folds typographic characters to ASCII, collapses
+whitespace, ignores case, and tightens a space before punctuation (I-46). The one rule that
+still holds: a quote must be **contiguous**. Trim from the ends, never the middle, and never
+use an ellipsis for omitted text.
+
+**Not started:** the 8-run comparison matrix, the preliminary reports, and the UI.
 
 **Known limitations for the write-up:** NOTES D-49 (what the corpus cannot answer, and why
 the database is incomplete but never incorrect), O-24 (no automatic citation check yet),
