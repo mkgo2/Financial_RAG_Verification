@@ -40,6 +40,7 @@ Usage (from anywhere):
 import os
 import re
 import sys
+import time
 import argparse
 
 import pandas as pd
@@ -172,6 +173,17 @@ def query_terms(question, metric=None):
 """## 3. Loading"""
 
 def load_questions():
+    # `fill` refuses to run while Excel holds the workbook, because writing would fail
+    # anyway (O-25). Reading succeeds - but it reads the last SAVED version, so labelling
+    # in Excel and running `check` without saving reports the previous state and looks
+    # like the new quotes were rejected. Warn rather than refuse: reading a saved file
+    # with Excel open is legitimate, it just has to say which version it got.
+    lock = os.path.join(os.path.dirname(EVAL_XLSX), "~$" + os.path.basename(EVAL_XLSX))
+    if os.path.exists(lock):
+        saved = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(EVAL_XLSX)))
+        print(f"NOTE {os.path.basename(EVAL_XLSX)} is open in Excel. Reading the version "
+              f"saved at {saved} - anything edited since is not in it. Save in Excel "
+              f"(Ctrl+S) and re-run to pick it up.\n")
     out = []
     for sheet in SHEETS:
         d = pd.read_excel(EVAL_XLSX, sheet)
@@ -253,9 +265,39 @@ def quotable_units(text):
     return units
 
 
+# Typographic characters a 10-K is full of, folded to the ASCII a paste or an autocorrect
+# is liable to produce. Filings carry these in quantity - 820 right single quotes and 1,573
+# bullets in forty sections - and every one of them broke an otherwise correct quote: the
+# search is an exact find, so a curly apostrophe turned straight was a NOT FOUND with no
+# hint as to why. Folding BOTH sides makes the source of a paste irrelevant.
+#
+# Every entry is deliberately one character for one character. The span is recovered through
+# `index`, which maps each kept character back to its position in the raw text, so a fold
+# that changed length would silently shift char_start/char_end. A multi-character expansion
+# (an ellipsis to three dots, say) does NOT belong here.
+FOLD = {
+    "‘": "'", "’": "'", "‚": "'", "′": "'",     # single quotes
+    "“": '"', "”": '"', "„": '"', "″": '"',     # double quotes
+    "–": "-", "—": "-", "―": "-", "−": "-",     # dashes, minus
+    "•": "*", "◦": "*", "·": "*",                    # bullets
+}
+
+# Punctuation that strip_tags can leave a space in front of, because the mark sat in its
+# own HTML element: the section text holds "Cash flows from operating activities : " where
+# the filing renders "activities:". Whitespace collapsing alone does not reconcile those -
+# one space is not no space - so a correctly copied heading was NOT FOUND.
+#
+# Dropping the space is a DELETION, not a substitution, which is why it is safe here: `out`
+# and `index` are appended in lockstep, so removing from both keeps every remaining
+# character paired with its true position in the raw text. The collapsing branch above
+# already relies on this. A length-changing *substitution* would not be safe (see FOLD).
+TIGHTEN = set(":;,.!?%)]}")
+
+
 def normalise(text):
-    """Lowercase, runs of whitespace collapsed to one space, plus the position in the ORIGINAL
-    text of every character kept - which is what turns a found quote into an exact span."""
+    """Lowercase, runs of whitespace collapsed to one space, typographic characters folded
+    to ASCII, plus the position in the ORIGINAL text of every character kept - which is what
+    turns a found quote into an exact span."""
     out, index, prev_space = [], [], False
     for i, ch in enumerate(text):
         if ch.isspace():
@@ -264,7 +306,11 @@ def normalise(text):
             out.append(" ")
             prev_space = True
         else:
-            out.append(ch.lower())
+            c = FOLD.get(ch) or ch.lower()
+            if c in TIGHTEN and out and out[-1] == " ":
+                out.pop()
+                index.pop()
+            out.append(c)
             prev_space = False
         index.append(i)
     return "".join(out), index
@@ -503,6 +549,17 @@ def cmd_check(q, sections, args):
             rows.append(dict(question_id=r["question_id"], quote_index=0,
                              status="no quote needed", quote=raw))
             continue
+        # An unsupported question has no passage to quote, by definition - the company,
+        # year or metric is outside the corpus, so a correct system declines to answer.
+        # The cell on these rows holds the REASON ("company out of scope"), which is more
+        # use in the write-up than the bare "-" it replaces. Searching it would report
+        # TOO SHORT or NOT FOUND on a row that was labelled correctly, and `expected_route`
+        # is the authority on this, not the length of the cell (I-44 again: a marker read
+        # as data). The reason is recorded, never searched.
+        if str(r.get("expected_route", "")).strip().lower() == "unsupported":
+            rows.append(dict(question_id=r["question_id"], quote_index=0,
+                             status="no quote needed", quote=raw[:80]))
+            continue
         f = resolve_filings(r, sections)
         for qi, quote in enumerate(p.strip() for p in raw.split("||") if p.strip()):
             # A real passage is a sentence or more. Anything this short is a marker or a
@@ -553,10 +610,20 @@ def cmd_check(q, sections, args):
     out.to_csv(path, index=False, encoding="utf-8")
     print(out.drop(columns=["quote"]).to_string(index=False))
     print("\n-> " + path)
-    bad = out[out["status"] != "found"]
+    # "no quote needed" is a finished label, not a failure. Reporting it as NOT FOUND sent
+    # me looking for a bug in five rows that were correct.
+    done = out["status"].isin(["found", "no quote needed"])
+    bad = out[~done]
     if len(bad):
-        print("\n%d quote(s) NOT FOUND - fix these before the harness runs:" % len(bad))
-        print(bad[["question_id", "quote_index", "quote"]].to_string(index=False))
+        print("\n%d quote(s) to fix before the harness runs:" % len(bad))
+        print(bad[["question_id", "quote_index", "status", "quote"]].to_string(index=False))
+    found = out[out["status"] == "found"]
+    gold = {c.strip() for cell in found.get("gold_chunk_ids", pd.Series(dtype=str)).dropna()
+            for c in str(cell).split(";") if c.strip()}
+    print("\n%d question(s) labelled: %d with gold passages (%d spans, %d distinct chunks), "
+          "%d needing none."
+          % (out["question_id"].nunique(), found["question_id"].nunique(), len(found),
+             len(gold), (out["status"] == "no quote needed").sum()))
 
 
 """## 6. Entry point"""

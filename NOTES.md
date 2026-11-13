@@ -2412,3 +2412,56 @@ billing (~$0.68 at $0.15/1M input tokens; Tier 1 lifts the caps to ~3,000 RPM / 
 
 Worth stating in the write-up next to I-26 and I-44: the same failure as a marker read as
 data, one level up. The API returned a *correction*, and we read only the *status*.
+
+### I-46 - Three ways `label_helper check` rejected quotes that were correct
+
+Hand-labelling stalled because `check` reported failures on passages that had been copied
+accurately. The search is a whitespace-normalised exact find, which was right in principle
+and wrong about what "the same text" means.
+
+**Typographic characters.** `normalise` folded case and collapsed whitespace, and nothing
+else. 10-K text is full of characters that a paste, an autocorrect or a different source
+renders differently, and every one of them broke a match:
+
+```
+right single quote  ->  '      BREAKS
+left/right double   ->  "      BREAKS
+em dash / en dash   ->  -      BREAKS
+bullet              ->  *      BREAKS
+```
+
+Forty section files alone hold 1,573 bullets, 820 right single quotes, 653 curly doubles
+and 578 dashes, so this was not an edge case. `FOLD` now maps them to ASCII on BOTH sides.
+Every entry is one character for one character, deliberately: the span is recovered through
+`index`, which pairs each kept character with its position in the raw text, so a fold that
+changed length would silently shift `char_start`/`char_end`. Multi-character expansions do
+not belong in that map.
+
+**A space before punctuation.** `strip_tags` leaves the section text reading
+`"Cash flows from operating activities : "` where the filing renders `"activities:"`,
+because the colon sat in its own HTML element. Collapsing runs of whitespace does not
+reconcile those - one space is not no space - so a correctly copied heading was NOT FOUND.
+`TIGHTEN` drops whitespace before `:;,.!?%)]}`. This one is a DELETION, not a substitution,
+which is why it is safe: `out` and `index` are appended in lockstep, so removing from both
+keeps every remaining character paired with its true position. Verified on an 86,129
+character section - lengths equal, recovered span byte-exact. It also fixes `"30 %"`.
+
+**Unsupported rows were searched at all.** The `-` placeholder of I-44 was replaced by a
+written reason - "company out of scope", "Metric Absent for Company" - which `check` then
+treated as a quote and flagged TOO SHORT. But `expected_route` is `unsupported` on those
+rows, meaning there is no passage to find by definition. `check` now reads the route column
+as the authority and records the cell as the reason without searching it. The reason is
+better than the `-` it replaced, because it says *why* and that goes into the write-up.
+
+Two smaller ones alongside: `check` only warned about Excel's `~$` lock in `fill`, which
+writes, so `check` silently read the last SAVED workbook and labelling that had not been
+saved looked rejected rather than unseen; and "no quote needed" was printed under a
+"NOT FOUND - fix these" heading, so five correct rows read as failures.
+
+After the fixes: 39 questions labelled, 9 with gold passages (17 spans, 13 distinct
+chunks), 30 marked as needing none, and nothing unresolved. All previously found spans
+re-ran byte-identical, which is the check that mattered - a normalisation change that moved
+an existing span would have corrupted gold already in use.
+
+The shape is I-44's, three more times. A marker read as data, an absence read as a failure,
+and a stale read reported as a rejection.
