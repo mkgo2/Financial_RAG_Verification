@@ -21,6 +21,7 @@ Install: pip install chromadb google-genai
 """## 0. Imports"""
 
 import os
+import re
 import shutil
 import time
 
@@ -110,7 +111,8 @@ COLLECTION = f"filings_10k_{EMBED_BACKEND}_{_model_tag}"
 
 BATCH_SIZE  = 256 if EMBED_BACKEND == "local" else 50   # texts per batch
 PAUSE       = 0.0 if EMBED_BACKEND == "local" else 1.0  # API free tier is rate-limited
-MAX_RETRIES = 5          # on 429 / transient errors, with exponential backoff
+MAX_RETRIES = 5          # on 429 / transient errors
+MAX_SERVER_WAIT = float(os.environ.get("CAPSTONE_MAX_SERVER_WAIT", 90))  # see embed()
 
 # Quick retrieval check at the end. Each costs one query embedding, nothing else.
 SMOKE_TESTS = [
@@ -166,10 +168,28 @@ else:
 
 """## 3. Embedding helper
 
-One request per batch, retried with exponential backoff. 429 (quota) is treated as
-retryable: on the free tier it usually means "too fast this minute", and if it is the
-daily cap the run stops cleanly with everything so far already stored.
+One request per batch. 429 (quota) is retryable: it usually means "too fast this
+minute", and if it is the daily cap the run stops cleanly with everything so far
+already stored.
+
+A 429 carries the wait the server wants - "Please retry in 58.9s", or a retryDelay in
+the error details - and that number is authoritative. Backing off on our own ladder
+instead was what killed the first Gemini run: it gave up after 16s on an error asking
+for 59s, so the job died at 1% with four of its five attempts spent waiting too little
+to matter (I-45).
 """
+
+_RETRY_AFTER = re.compile(r"retry in ([0-9.]+)s|retryDelay['\"]?[:= ]+['\"]?([0-9.]+)s")
+
+
+def _server_wait(err):
+    """-> the pause the server asked for, or None. Capped: a multi-hour daily-cap
+    delay should surface as a failed run, not a process that looks alive all night."""
+    m = _RETRY_AFTER.search(str(err))
+    if not m:
+        return None
+    secs = float(m.group(1) or m.group(2))
+    return min(secs + 2, MAX_SERVER_WAIT) if secs <= MAX_SERVER_WAIT else None
 
 def embed(texts, task_type):
     """-> list of vectors, one per text. Raises only after MAX_RETRIES failures."""
@@ -196,9 +216,11 @@ def embed(texts, task_type):
                 out.append(v)
             return out
         except Exception as e:
-            wait = 2 ** attempt * PAUSE
+            asked = _server_wait(e)
+            wait = asked if asked is not None else 2 ** attempt * PAUSE
             print(f"    [retry {attempt + 1}/{MAX_RETRIES}] {type(e).__name__}: "
-                  f"{str(e)[:160]} - waiting {wait:.0f}s")
+                  f"{str(e)[:160]} - waiting {wait:.0f}s"
+                  + (" (server's figure)" if asked is not None else ""))
             time.sleep(wait)
     raise RuntimeError("embedding failed after retries - re-run to resume")
 

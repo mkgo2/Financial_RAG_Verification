@@ -2369,3 +2369,46 @@ meaning both "equal" and "could not compare" (I-26); an empty ticker list meanin
 (I-43); `NaN` being truthy so a derived row emitted a citation reading "nan" (D-48). Worth
 stating once in the write-up rather than three times: every sentinel needs a type that
 cannot be confused with a value, and the check that reads it has to know which it is.
+
+### I-45 - Our retry ladder ignored the wait the server was asking for
+
+The first Gemini embedding run died after 50 of 6,986 chunks:
+
+```
+[retry 5/5] ClientError: 429 RESOURCE_EXHAUSTED ... waiting 16s
+RuntimeError: embedding failed after retries - re-run to resume
+```
+
+The error text said what to do. In full:
+
+```
+Quota exceeded for metric: embed_content_free_tier_requests, limit: 100,
+model: gemini-embedding-1.0 ... Please retry in 58.914309381s.
+```
+
+`embed()` backed off on a ladder of its own - 1, 2, 4, 8, 16 seconds - and gave up after
+31 seconds of waiting against a server asking for 59. Every one of the five attempts was
+guaranteed to fail before the first one was made. The ladder was not too short; it was
+answering a question the server had already answered.
+
+Fixed: `_server_wait()` reads `Please retry in Xs` or a `retryDelay` out of the error and
+sleeps that, +2s of margin, capped at `MAX_SERVER_WAIT` (90s, `CAPSTONE_MAX_SERVER_WAIT`).
+Above the cap it returns `None` and the run fails, which is correct - a delay that long is
+the daily cap, not congestion, and a process that sleeps through the night looking alive
+is worse than one that stops. Transient errors with no figure keep the exponential ladder.
+
+**Which limit actually bit.** Measured against the live API, not assumed:
+
+| Free-tier cap | Our load | |
+|---|---|---|
+| 100 requests/min | 140 requests total (`BATCH_SIZE = 50`) | fine |
+| 1,000 requests/day | 140 | fine |
+| **30,000 tokens/min** | **one batch of 50 chunks is ~32,000 tokens** | **over, on its own** |
+
+The corpus is 6,986 chunks / 18.05M characters, about 4.5M tokens. A single batch could
+not fit inside a free-tier minute, so the run was never going to finish regardless of the
+retry logic - the ladder only decided how fast it discovered that. Resolved by enabling
+billing (~$0.68 at $0.15/1M input tokens; Tier 1 lifts the caps to ~3,000 RPM / 1M TPM).
+
+Worth stating in the write-up next to I-26 and I-44: the same failure as a marker read as
+data, one level up. The API returned a *correction*, and we read only the *status*.
