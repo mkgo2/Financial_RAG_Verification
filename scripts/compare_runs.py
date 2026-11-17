@@ -40,6 +40,10 @@ try:
     ROOT = "/content/drive/MyDrive/capstone"
 except ImportError:
     pass
+# Checked last so it wins in both environments, rather than meaning one thing on Colab and
+# another off it. drive.mount() is unreliable on Colab (colabtools #5944, #6137 - both
+# open, no maintainer reply), and the Drive API can fetch the data to local disk instead.
+ROOT = os.environ.get("CAPSTONE_ROOT") or ROOT
 REPORTS = os.path.join(ROOT, "reports")
 
 # Columns copied once, from the first run loaded: they are properties of the question.

@@ -37,17 +37,21 @@ try:
     import google.colab                   # importable in a Colab SUBPROCESS too
     IN_COLAB = True
 except ImportError:
-    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            if "__file__" in globals() else os.getcwd())
+    ROOT = os.environ.get("CAPSTONE_ROOT") or (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if "__file__" in globals() else os.getcwd())
 if IN_COLAB:
     # `!python script.py` runs in a subprocess, which has no IPython kernel - and
     # drive.mount() needs one to ask the frontend for access, so there it dies with
     # "AttributeError: 'NoneType' object has no attribute 'kernel'". Mount once from the
     # notebook; a subprocess then simply uses the mount that is already there.
-    if not os.path.isdir("/content/drive/MyDrive"):
+    if not os.environ.get("CAPSTONE_ROOT") \
+            and not os.path.isdir("/content/drive/MyDrive"):
         from google.colab import drive    # only reachable with a kernel, i.e. in a cell
         drive.mount("/content/drive")
-    ROOT = "/content/drive/MyDrive/capstone"
+    # CAPSTONE_ROOT wins: drive.mount() is unreliable on Colab (colabtools #5944,
+    # #6137), and the Drive API can fetch the data to local disk instead.
+    ROOT = os.environ.get("CAPSTONE_ROOT") or "/content/drive/MyDrive/capstone"
 DATA_DIR, EVAL_DIR = os.path.join(ROOT, "data"), os.path.join(ROOT, "eval")
 os.makedirs(EVAL_DIR, exist_ok=True)
 OUT_XLSX = os.path.join(EVAL_DIR, "evaluation_set.xlsx")
@@ -324,7 +328,7 @@ SCHEMA = pd.DataFrame([
                        "a year range; blank where it needs judgement. CONFIRM these."),
     ("expected_unit", "USD | % | ratio | shares - how to read expected_value"),
     ("expected_filings", "YOU: accession numbers that can answer it, comma separated"),
-    ("gold_quote", "YOU: paste the passage from data/sections/<file>. Up to 3, separated "
+    ("gold_quote", "YOU: paste the passage from data/sections/<file>. Up to 5, separated "
                    "by ||. A script converts these to character spans."),
     ("gold_answer", "YOU: one paragraph, your own answer, used to judge the generated one"),
     ("label_checked", "YOU: initial or date once the row's labels are confirmed"),

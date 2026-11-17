@@ -26,10 +26,12 @@ import sys
 
 import pandas as pd
 
-if os.path.isdir("/content/drive/MyDrive"):          # Colab, where data lives on Drive
-    ROOT = "/content/drive/MyDrive/capstone"
-else:
-    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# CAPSTONE_ROOT wins everywhere, so the flag does not mean one thing on Colab and another
+# off it. drive.mount() is unreliable on Colab (colabtools #5944, #6137 - both open), and
+# the Drive API can fetch the data to the VM's own disk instead.
+ROOT = (os.environ.get("CAPSTONE_ROOT")
+        or ("/content/drive/MyDrive/capstone" if os.path.isdir("/content/drive/MyDrive")
+            else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 REPORTS = os.path.join(ROOT, "reports")
 FINAL = os.path.join(ROOT, "final_results")

@@ -48,17 +48,21 @@ try:
     import google.colab                   # importable in a Colab SUBPROCESS too
     IN_COLAB = True
 except ImportError:                       # not in Colab: repo root is this script's parent
-    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            if "__file__" in globals() else os.getcwd())
+    ROOT = os.environ.get("CAPSTONE_ROOT") or (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if "__file__" in globals() else os.getcwd())
 if IN_COLAB:
     # `!python script.py` runs in a subprocess, which has no IPython kernel - and
     # drive.mount() needs one to ask the frontend for access, so there it dies with
     # "AttributeError: 'NoneType' object has no attribute 'kernel'". Mount once from the
     # notebook; a subprocess then simply uses the mount that is already there.
-    if not os.path.isdir("/content/drive/MyDrive"):
+    if not os.environ.get("CAPSTONE_ROOT") \
+            and not os.path.isdir("/content/drive/MyDrive"):
         from google.colab import drive    # only reachable with a kernel, i.e. in a cell
         drive.mount("/content/drive")
-    ROOT = "/content/drive/MyDrive/capstone"
+    # CAPSTONE_ROOT wins: drive.mount() is unreliable on Colab (colabtools #5944,
+    # #6137), and the Drive API can fetch the data to local disk instead.
+    ROOT = os.environ.get("CAPSTONE_ROOT") or "/content/drive/MyDrive/capstone"
 DATA_DIR    = os.path.join(ROOT, "data")
 REPORTS_DIR = os.path.join(ROOT, "reports")
 print(f"ROOT = {ROOT}")
@@ -162,7 +166,13 @@ import chromadb
 # importing it eagerly made a torch-free configuration impossible to run. Imported inside
 # the branch that actually builds a SentenceTransformer instead.
 
-conn = sqlite3.connect(DB_PATH)
+# check_same_thread=False for the same reason the LLM cache below passes it: a long-lived
+# host can call into this module from more than one thread. Streamlit runs each script
+# re-run on a fresh script-runner thread while holding the imported module in a
+# process-wide cache, so the second interaction would otherwise die on "SQLite objects
+# created in a thread can only be used in that same thread". Every statement here is
+# read-only and serialised by sqlite3's own lock; nothing in the pipeline writes to it.
+conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 conn.row_factory = sqlite3.Row
 
 # The router needs only the database vocabulary, so a router-only evaluation should not
@@ -832,9 +842,16 @@ Fetching more than needed and capping per filing is what turns five copies into 
 different sources.
 """
 
+last_retrieve = {}       # per-stage seconds inside retrieve(), kept for the trace
+
+
 def retrieve(question, params, k=None):
     if collection is None:
         raise RuntimeError("retrieval needs the vector store, but CAPSTONE_NO_STORE=1")
+    # The qualitative path used to report one number, which made "retrieval is slow" an
+    # unanswerable complaint: embedding the query, the ANN search and the cross-encoder
+    # have very different costs and only one of them scales with RERANK_CANDIDATES.
+    last_retrieve.clear()
     # Read at call time, not bound as a default argument: `k=TOP_K` froze the value at
     # import, so reassigning qa.TOP_K from a notebook silently did nothing (I-38).
     k = k or TOP_K
@@ -871,21 +888,34 @@ def retrieve(question, params, k=None):
     how = "bge prefix + question" if QUERY_PREFIX else "raw question, task_type asymmetry"
     trace("retrieve", f"text actually embedded ({QUERY_BACKEND}: {how})",
           QUERY_PREFIX + question)
+    _t = time.time()
     q = embed_query(question)
+    last_retrieve["embed_query"] = round(time.time() - _t, 2)
     trace("retrieve", f"query vector: {len(q[0])} dims, first 8",
           [round(x, 4) for x in q[0][:8]])
     n_fetch = RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K
+    _t = time.time()
     res = collection.query(query_embeddings=q, n_results=n_fetch, where=where,
                            include=["metadatas", "documents", "distances"])
+    last_retrieve["chroma_query"] = round(time.time() - _t, 2)
     trace("retrieve",
           f"candidates returned by Chroma: {len(res['ids'][0])} (asked for {n_fetch})")
 
     order = list(range(len(res["ids"][0])))
     scores = [None] * len(order)
+    last_retrieve["rerank"] = 0.0
     if USE_RERANKER and order:
         # The cross-encoder sees question and passage together; dense order only got us a
         # shortlist. Scores are logits - higher is better, and not comparable to distance.
-        scores = get_reranker().predict([[question, d] for d in res["documents"][0]]).tolist()
+        # Timed apart from the load: get_reranker() is cached, so the first question of a
+        # process pays ~50s of model loading that no later question pays. Without the
+        # split, that one-off looks like the reranker being slow on every call.
+        _t = time.time()
+        rr = get_reranker()
+        last_retrieve["rerank_load"] = round(time.time() - _t, 2)
+        _t = time.time()
+        scores = rr.predict([[question, d] for d in res["documents"][0]]).tolist()
+        last_retrieve["rerank"] = round(time.time() - _t, 2)
         order = sorted(order, key=lambda i: -scores[i])
         moved = sum(1 for new_i, old_i in enumerate(order) if new_i != old_i)
         trace("retrieve", f"reranked {len(order)} candidates with {RERANK_MODEL} - "
@@ -1007,7 +1037,7 @@ def answer(question, verbose=True, trace_file=None):
     t_route = time.time() - t0
 
     rows, facts, numbers_text, hits, candidates = pd.DataFrame(), [], "", [], []
-    sql = {}
+    sql, retrieve_stages = {}, {}
     t_quant = t_qual = t_synth = 0.0
 
     if params["route"] == "unsupported":
@@ -1024,7 +1054,7 @@ def answer(question, verbose=True, trace_file=None):
         if params["route"] in ("qualitative", "hybrid"):
             t = time.time()
             hits, candidates = retrieve(question, params)
-            t_qual = time.time() - t
+            t_qual, retrieve_stages = time.time() - t, dict(last_retrieve)
         t = time.time()
         text = synthesise(question, numbers_block(facts, numbers_text), hits)
         t_synth = time.time() - t
@@ -1038,12 +1068,15 @@ def answer(question, verbose=True, trace_file=None):
         answer=text,
         timings={"route": round(t_route, 2), "quant": round(t_quant, 2),
                  "retrieve": round(t_qual, 2), "synthesise": round(t_synth, 2),
-                 "total": round(time.time() - t0, 2)},
+                 "total": round(time.time() - t0, 2),
+                 **{f"retrieve.{k2}": v for k2, v in retrieve_stages.items()}},
         config=dict(llm=LOCAL_LLM if LLM_BACKEND == "local" else GEMINI_LLM,
                     embedder=EMBED_MODEL, collection=COLLECTION, top_k=TOP_K,
                     retrieve_k=RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K,
                     max_per_filing=MAX_PER_FILING,
-                    reranker=RERANK_MODEL if USE_RERANKER else "none"))
+                    reranker=RERANK_MODEL if USE_RERANKER else "none",
+                    rerank_candidates=RERANK_CANDIDATES if USE_RERANKER else None,
+                    query_backend=QUERY_BACKEND, llm_cache=bool(USE_CACHE)))
     if trace_file:
         os.makedirs(os.path.dirname(trace_file) or ".", exist_ok=True)
         with open(trace_file, "a", encoding="utf-8") as fh:
@@ -1079,8 +1112,23 @@ def answer(question, verbose=True, trace_file=None):
                 print(f"   {mark:<22} {c['distance']:<6} {c['ticker']} FY{c['fiscal_year']} "
                       f"{c['section']:<13} {c['chunk_id']}")
         print(f"\nA: {text}")
-        print(f"   [{trace['timings']['total']}s total: route {trace['timings']['route']}s, "
-              f"retrieve {trace['timings']['retrieve']}s]\n" + "-" * 90)
+        tm, cf = trace["timings"], trace["config"]
+        # What RAN, printed next to how long it took. "Retrieval is slow" and "is the
+        # reranker even on?" used to be two separate guesses; both are now on this line.
+        print(f"   [{tm['total']}s total: route {tm['route']}s, "
+              f"retrieve {tm['retrieve']}s"
+              + (f" (embed {tm.get('retrieve.embed_query', 0)}s, "
+                 f"chroma {tm.get('retrieve.chroma_query', 0)}s, "
+                 f"rerank {tm.get('retrieve.rerank', 0)}s"
+                 + (f" + {tm['retrieve.rerank_load']}s one-off model load"
+                    if tm.get("retrieve.rerank_load") else "") + ")"
+                 if "retrieve.embed_query" in tm else "")
+              + f", synthesise {tm['synthesise']}s]")
+        print(f"   [llm {cf['llm']} | embedder {cf['embedder']} | reranker "
+              + (f"{cf['reranker']} over {cf['rerank_candidates']} candidates"
+                 if cf["reranker"] != "none" else "OFF")
+              + f" | top_k {cf['top_k']} | llm cache "
+              + ("on" if cf["llm_cache"] else "OFF") + "]\n" + "-" * 90)
     return trace
 
 

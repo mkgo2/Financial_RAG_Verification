@@ -20,3 +20,12 @@ __pycache__/
 ~$*
 # label_helper check output - regenerated every run
 reports/label_spans.csv
+
+# The Colab data bundle: 182 MB of regenerable store, built by
+# scripts/make_data_bundle.py and uploaded to Drive by hand because Colab's
+# drive.mount() is broken (colabtools #5944, #6137).
+capstone-data.zip
+
+# Traces: large and regenerable (D-51). The exception D-51 names is the run a
+# report cites - add that one with `git add -f`, as O-29's trace was.
+reports/trace_*.jsonl
