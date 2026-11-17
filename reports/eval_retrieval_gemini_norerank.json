@@ -12,17 +12,21 @@
     "retrieve_k": 30,
     "max_per_filing": 0,
     "route_guard": true,
-    "questions": 9
+    "questions": 33
   },
   "by_group": {
     "hybrid": {
-      "n": 9,
+      "n": 18,
+      "route_accuracy": null
+    },
+    "qualitative": {
+      "n": 15,
       "route_accuracy": null
     }
   },
   "parameters": {},
   "retrieval": {
-    "n_scored": 9,
+    "n_scored": 33,
     "recall@1": 1.0,
     "recall@3": 1.0,
     "recall@6": 1.0,
@@ -33,14 +37,19 @@
     "wrong_company": 0
   },
   "chunks": {
-    "n_scored": 9,
-    "n_gold_chunks": 15,
-    "chunk_recall@1": 0.3333,
-    "chunk_recall@3": 0.6667,
-    "chunk_recall@6": 1.0,
-    "chunk_precision@6": 0.2037,
-    "chunk_mrr": 0.537,
-    "first_gold_chunk_rank": 2.7778,
-    "missed": []
+    "n_scored": 33,
+    "n_gold_chunks": 82,
+    "chunk_recall@1": 0.4848,
+    "chunk_recall@3": 0.7879,
+    "chunk_recall@6": 0.8788,
+    "chunk_precision@6": 0.2121,
+    "chunk_mrr": 0.6364,
+    "first_gold_chunk_rank": 1.8621,
+    "missed": [
+      "L3",
+      "L4",
+      "L12",
+      "X2"
+    ]
   }
 }

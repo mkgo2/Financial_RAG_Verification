@@ -52,17 +52,21 @@ try:
     import google.colab                   # importable in a Colab SUBPROCESS too
     IN_COLAB = True
 except ImportError:                       # not in Colab: repo root is this script's parent
-    ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            if "__file__" in globals() else os.getcwd())
+    ROOT = os.environ.get("CAPSTONE_ROOT") or (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if "__file__" in globals() else os.getcwd())
 if IN_COLAB:
     # `!python script.py` runs in a subprocess, which has no IPython kernel - and
     # drive.mount() needs one to ask the frontend for access, so there it dies with
     # "AttributeError: 'NoneType' object has no attribute 'kernel'". Mount once from the
     # notebook; a subprocess then simply uses the mount that is already there.
-    if not os.path.isdir("/content/drive/MyDrive"):
+    if not os.environ.get("CAPSTONE_ROOT") \
+            and not os.path.isdir("/content/drive/MyDrive"):
         from google.colab import drive    # only reachable with a kernel, i.e. in a cell
         drive.mount("/content/drive")
-    ROOT = "/content/drive/MyDrive/capstone"
+    # CAPSTONE_ROOT wins: drive.mount() is unreliable on Colab (colabtools #5944,
+    # #6137), and the Drive API can fetch the data to local disk instead.
+    ROOT = os.environ.get("CAPSTONE_ROOT") or "/content/drive/MyDrive/capstone"
 
 DATA_DIR     = os.path.join(ROOT, "data")
 EVAL_DIR     = os.path.join(ROOT, "eval")
@@ -293,27 +297,88 @@ FOLD = {
 # already relies on this. A length-changing *substitution* would not be safe (see FOLD).
 TIGHTEN = set(":;,.!?%)]}")
 
+# A list bullet is markup, not content. Item 1A is written almost entirely in bulleted
+# lists, and the filing text carries the marker while a quote copied out of it usually does
+# not: the section reads "* changes in fiscal policies" and the pasted passage reads
+# "changes in fiscal policies". Six of eight NOT FOUND quotes on 2026-11-17 were only this.
+#
+# Dropped from BOTH sides, and only at a token boundary - a bullet follows whitespace or
+# starts the text, so "5*3" keeps its asterisk and cannot be mistaken for a list. Like
+# TIGHTEN this is a deletion, so `out` and `index` stay in lockstep and spans stay exact.
+BULLETS = set("*")
+
+# Page furniture. The HTML carries a running header on every page, and strip_tags lands it
+# in the middle of a sentence: "...our products.22 table of contents we are selling...".
+# 2,398 occurrences across 136 of the 192 section files, so any quote long enough to cross
+# a page break hits one, and a reader copying the passage skips it without noticing.
+#
+# Removed as a POST-PASS rather than inside the loop, because it spans many characters:
+# `out` and `index` are parallel, so deleting the same slice from both keeps every
+# surviving character paired with its true position. A single space is left behind when
+# the furniture interrupts mid-sentence, and nothing when it follows punctuation - which is
+# where page breaks actually fall, and where the whitespace rule above has already removed
+# the space on the quote's side.
+#
+# The real fix belongs upstream in path_a_sections.py, so the text never contains this at
+# all. That is not available now: changing the section text moves every chunk boundary,
+# which invalidates both embeddings and every gold span already resolved.
+TOC = re.compile(r"\s*\d*\s*table of contents\s*")
+
 
 def normalise(text):
     """Lowercase, runs of whitespace collapsed to one space, typographic characters folded
-    to ASCII, plus the position in the ORIGINAL text of every character kept - which is what
-    turns a found quote into an exact span."""
+    to ASCII, list bullets dropped, plus the position in the ORIGINAL text of every
+    character kept - which is what turns a found quote into an exact span."""
     out, index, prev_space = [], [], False
     for i, ch in enumerate(text):
         if ch.isspace():
-            if prev_space:
+            # Whitespace on EITHER side of punctuation is insignificant. Before the mark
+            # it is a strip_tags artefact ("activities : "); after it, the paste is what
+            # loses it - a bulleted risk factor copied out of Item 1A arrives as
+            # "limited to:changes" where the filing reads "limited to: * changes", because
+            # the line break before the bullet did not survive. Dropping it on both sides
+            # reconciles them whichever side lost it.
+            if prev_space or (out and out[-1] in TIGHTEN):
+                prev_space = True
                 continue
             out.append(" ")
             prev_space = True
         else:
             c = FOLD.get(ch) or ch.lower()
+            # A bullet at a token boundary is list markup: drop it and let the whitespace
+            # rule collapse what is left, so "* changes" and "changes" both become
+            # " changes". prev_space stays True so the following space is swallowed too.
+            # A bullet is markup wherever a token could start: at the beginning, after a
+            # space, or straight after punctuation - that last case because the rule above
+            # has just swallowed the space that used to separate them.
+            if c in BULLETS and (not out or out[-1] == " " or out[-1] in TIGHTEN):
+                prev_space = True          # swallow the space that follows the bullet too
+                continue
             if c in TIGHTEN and out and out[-1] == " ":
                 out.pop()
                 index.pop()
             out.append(c)
             prev_space = False
         index.append(i)
-    return "".join(out), index
+
+    flat = "".join(out)
+    hits = list(TOC.finditer(flat))
+    if hits:
+        kept_text, kept_index, prev = [], [], 0
+        for m in hits:
+            s, e = m.span()
+            # Mid-sentence the furniture separates two words, so one space has to survive
+            # or they weld together. After punctuation nothing survives, which is what the
+            # quote's own text looks like once the whitespace rule has run on it.
+            gap = " " if s and flat[s - 1] not in TIGHTEN else ""
+            kept_text.append(flat[prev:s] + gap)
+            kept_index.extend(index[prev:s] + ([index[s]] if gap else []))
+            prev = e
+        kept_text.append(flat[prev:])
+        kept_index.extend(index[prev:])
+        flat, index = "".join(kept_text), kept_index
+        return flat, index
+    return flat, index
 
 
 def score_paragraph(para, terms):
@@ -569,11 +634,24 @@ def cmd_check(q, sections, args):
                                  status=f"TOO SHORT (<{MIN_QUOTE_CHARS} chars)",
                                  quote=quote[:80]))
                 continue
-            found, start, end = None, None, None
+            # EVERY filing the quote appears in, not the first.
+            #
+            # Risk-factor language is boilerplate that repeats verbatim year after year:
+            # L9's passage on Palantir's government dependence is identical in all six of
+            # its 10-Ks, and the question ("how does Palantir describe...") names no year,
+            # so all six are legitimate answers. Stopping at the first match recorded one
+            # arbitrary copy as gold - whichever filing resolve_filings happened to return
+            # first - and retrieval surfacing any of the other five would have scored as a
+            # miss while being exactly right.
+            #
+            # The arbitrariness was invisible until a normalisation change made an earlier
+            # filing match too and the gold chunk silently moved from CY2021 to CY2020.
+            # A year-specific question is unaffected: resolve_filings has already narrowed
+            # it, so there is only one filing to find.
             needle = normalise(quote)[0]
+            matches = []
             for _, ff in f.iterrows():
-                text = section_text(ff)
-                flat, index = normalise(text)
+                flat, index = normalise(section_text(ff))
                 i = flat.find(needle)
                 if i < 0:
                     continue
@@ -581,27 +659,32 @@ def cmd_check(q, sections, args):
                 # exact: a quote pasted from Excel, where the line breaks are gone, still
                 # lands on the right characters of the section file.
                 start, end = index[i], index[i + len(needle) - 1] + 1
-                found = dict(accession_number=ff["accession_number"], section=ff["section"],
-                             file=ff["file"], char_start=start, char_end=end)
-                break
-            rec = dict(question_id=r["question_id"], quote_index=qi,
-                       status="found" if found else "NOT FOUND",
-                       quote=quote[:80])
-            rec.update(found or {})
-            if found and chunks is not None:
-                span = end - start
-                cc = chunks[(chunks["accession_number"] == found["accession_number"]) &
-                            (chunks["section"] == found["section"])]
-                gold = []
-                for _, ch in cc.iterrows():
-                    ov = min(end, ch["char_end"]) - max(start, ch["char_start"])
-                    if ov <= 0:
-                        continue
-                    if ov >= 0.5 * span or ov >= 0.2 * (ch["char_end"] - ch["char_start"]):
-                        gold.append(ch["chunk_id"])
-                rec["gold_chunk_ids"] = "; ".join(gold)
-                rec["n_gold_chunks"] = len(gold)
-            rows.append(rec)
+                matches.append(dict(accession_number=ff["accession_number"],
+                                    section=ff["section"], file=ff["file"],
+                                    char_start=start, char_end=end))
+            if not matches:
+                rows.append(dict(question_id=r["question_id"], quote_index=qi,
+                                 status="NOT FOUND", quote=quote[:80]))
+                continue
+            for found in matches:
+                rec = dict(question_id=r["question_id"], quote_index=qi,
+                           status="found", quote=quote[:80], **found)
+                if chunks is not None:
+                    start, end = found["char_start"], found["char_end"]
+                    span = end - start
+                    cc = chunks[(chunks["accession_number"] == found["accession_number"]) &
+                                (chunks["section"] == found["section"])]
+                    gold = []
+                    for _, ch in cc.iterrows():
+                        ov = min(end, ch["char_end"]) - max(start, ch["char_start"])
+                        if ov <= 0:
+                            continue
+                        if ov >= 0.5 * span or ov >= 0.2 * (ch["char_end"] - ch["char_start"]):
+                            gold.append(ch["chunk_id"])
+                    rec["gold_chunk_ids"] = "; ".join(gold)
+                    rec["n_gold_chunks"] = len(gold)
+                rec["n_filings_matched"] = len(matches)
+                rows.append(rec)
     if not rows:
         print("no gold_quote values in the workbook yet - nothing to check.")
         return

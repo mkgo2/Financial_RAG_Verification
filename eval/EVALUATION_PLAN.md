@@ -43,7 +43,7 @@ Shared: `question_id, question, group, expected_route, expected_tickers,
 expected_start_year, expected_end_year, expected_section, note`
 Quantitative: `expected_metric, expected_computation, expected_value, expected_unit`
 Qualitative: `expected_filings` (accession numbers), `gold_quote` (pasted passage text,
-up to 3 separated by ||), `gold_answer` (your own one-paragraph answer, used to judge the
+up to 5 separated by ||), `gold_answer` (your own one-paragraph answer, used to judge the
 generated one)
 Hybrid: all of the above.
 
