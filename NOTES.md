@@ -2502,3 +2502,312 @@ in MU gross margin from 2022 to 2023, over a series that crosses zero, giving -1
 Arithmetically correct, nearly meaningless as prose, and unfair to score an answer against.
 Same family as the open point on the unweighted arithmetic mean: the computation is defined,
 and defined wrongly for this data.
+
+### O-29 - The data-caveat rows abstain on the half that is the test, in three different ways
+
+Ran X4-X10 - the seven hand-written `HYBRID` rows that ask about a quirk of the data rather
+than about a company - through `qa_pipeline` on the Gemini backend. Trace:
+`reports/trace_xrows_20261116_1802.jsonl`. One passed, one half-passed, five abstained on
+the caveat with some form of *"the provided evidence does not contain."*
+
+| row | question about | route taken | outcome |
+|---|---|---|---|
+| X4 | META cost discipline vs margin trend | quantitative | trend right, claim half unanswered |
+| X5 | AMD share gains vs revenue growth | hybrid | **pass** - 14% growth and the segment drivers |
+| X6 | MSFT 2016 filing vs database value | qualitative | abstained |
+| X7 | AMD 2017 revenue across filings | hybrid | both figures found, difference unexplained |
+| X8 | ORCL has no total cost of revenue | qualitative | abstained |
+| X9 | AMZN gross margin not peer-comparable | qualitative | cost of sales listed, comparability not |
+| X10 | AVGO net income changes basis in 2019 | hybrid | abstained |
+
+The caveat these questions ask about is **not in the filings**. It is in our own metadata -
+`METRIC_NOTES`, `restated`, `derived`, `concept_used` - and the path for it already exists:
+`quant()` builds `flags` and `notes` and line 825 appends both to the numbers block that
+goes to synthesis. So this is not a weak model. It is three separate places where that
+metadata never arrives, and they need different fixes.
+
+**Routing to `qualitative` skips `quant()`, so the note is never fetched.** X8 and X9 both
+went qualitative - X9 with `metric=None`. Each has a `METRIC_NOTES` entry that is close to a
+verbatim answer: ORCL `cost_of_revenue` is *"sum of Oracle's cloud/license-support, hardware
+and services expense lines (company-specific tags) - Oracle reports no total"*, AMZN
+`gross_profit` is *"derived; Amazon's cost of sales excludes fulfillment and technology
+costs, so this is not comparable to peers"*. Neither was ever read. Retrieval went to the
+MD&A instead and returned Oracle's segment *"Total Margin %"* discussion, a different
+concept. A question naming a metric should reach the fact table even when it reads as prose.
+
+**A single-year span cannot trigger the series flag.** X10 routed `computation=trend` with
+`years=2019-2019`, so SQL returned one row. The concept-change flag fires only when more
+than one distinct `concept_used` appears *inside the span*, so with no span the
+`NetIncomeLoss -> ProfitLoss` switch the row exists to catch was structurally invisible.
+This one is probably just the year range: widen it and D-53's flag fires on its own.
+
+**The flag fires and says too little.** X7 is the near-miss and the most useful of the
+seven. The quantitative path worked exactly as designed - `subject` $5,329M from the 2018
+filing, `source` $5,253M from the 2020 filing, and *"some values were restated after their
+original filing"* reached the prompt. The answer named both figures and the restatement,
+then said it could not account for the difference. The flag says **that** a value was
+restated, never **what** changed, and no 10-K narrates a restatement relative to our
+database, so retrieval cannot close the gap. X6 is the same shape. Either the flag carries
+the as-filed/current pair and the two accessions as its explanation, or these rows are
+asking for something the corpus genuinely does not hold and should say so deliberately
+rather than by abstention.
+
+X4 is a milder fourth case: it routed `quantitative`, so nothing was retrieved. The margin
+trend is right (24.8 -> 34.7 -> 42.2 -> 41.4) but the *"says it is disciplined on costs"*
+half needed the MD&A, and the row is labelled `hybrid`.
+
+Not fixed. Note also that router latency was 0.0s on nearly every question, so the routes
+came from `data/llm_cache.sqlite` - this reproduces an earlier run's routing rather than
+sampling it fresh, and a rerun with the cache cleared may route differently.
+
+### O-30 - The PAIR quadruples label all four members `hybrid`, and the design says otherwise
+
+The comment at `build_eval_set.py:190` describes the quadruple as three questions that
+*"must route quantitative with different computations"* plus a fourth causal one that must
+route qualitative or hybrid. The loop beneath it passes `H` as the route for all four, so
+`What was NVIDIA's revenue in 2024?` carries `expected_route = "hybrid"`.
+
+That is 8 companies x 3 non-causal members = **24 rows** on which a router that correctly
+answers `quantitative` is scored wrong. Three of the seven X rows above also routed somewhere
+other than their labelled `hybrid`, so router accuracy on the hybrid sheet cannot be read at
+face value until this is settled.
+
+Either the comment is stale or the labels are, and it has to be decided before the sheet is
+used to report a routing number. The causal twin - member four, the one the structure exists
+for - is correctly labelled either way.
+
+### I-47 - The reranker is ~95% of retrieval time, and the candidate count was not the knob it looked like
+
+Instrumented `retrieve()` into three stages, because `timings["retrieve"]` was one number
+and "retrieval is slow" was therefore an unanswerable complaint. Measured on the Windows
+machine, NVDA FY2024, local bge-large collection, no LLM call involved:
+
+| stage | reranker off | reranker on, 50 candidates |
+|---|---|---|
+| embed the query | 0.35s | 0.56-0.87s |
+| Chroma ANN search | 0.20s | 0.08-2.63s (noisy, effectively free) |
+| cross-encoder | - | **11.97s warm, 35-40s on the first call of a cold process** |
+
+Per candidate the cross-encoder costs **~0.25s warm** (5.54s at 10, 6.63s at 20, 11.97s at
+50 - the per-item cost falls with batch size, the total still rises). So reranking is not a
+tweak to retrieval cost, it *is* the retrieval cost, by roughly twenty to one. The cold-run
+figure matters for a demo: the first question anyone asks pays three times what the second
+one does, and that is batch warm-up, not model loading - `get_reranker()` measured 0.0s
+because the module already loads the encoder at import.
+
+*The separate finding:* `retrieve()` reads `RERANK_CANDIDATES` (D-41, fixed at 50) instead
+of `RETRIEVE_K` whenever the reranker is on. That is deliberate in the pipeline and the
+eval depends on it, but it meant the dashboard's "Candidates from Chroma" slider did
+nothing in exactly the configuration where it governs almost all the latency. The dashboard
+now writes both from one slider and prints the estimate (`≈13s per question` at 50); the
+pipeline default is untouched, so `scripts/evaluate.py` still reranks 50.
+
+*Also measured:* on the **Gemini** collection the query embedding is a network round trip -
+**1.11s before retrieval starts**, every question, against ~0.4s locally for bge-large.
+With the reranker off, that single hop is most of the qualitative path's time.
+
+*What this does not say:* nothing here is about answer quality. Whether 50 candidates beat
+20 is still a question for the labelled set (D-41, O-19); this only prices the choice.
+
+*Now visible without reading a trace file:* `trace["timings"]` carries
+`retrieve.embed_query`, `retrieve.chroma_query`, `retrieve.rerank` and
+`retrieve.rerank_load`; `trace["config"]` adds `rerank_candidates`, `query_backend` and
+`llm_cache`; the CLI prints a config line under each answer, and the dashboard shows the
+same line above every answer plus the per-stage table. The point of putting it above rather
+than in a panel: the sidebar says what was *asked for*, the banner says what the pipeline
+*reports having used*, and a control that silently fails to bind shows up as a disagreement
+between the two (the failure mode I-38 and I-42 both describe).
+
+### O-31 - Passage length is set in one place and consumed by five, and only one of them fits
+
+**Open. The cross-encoder is the part that already measurably hurts.**
+
+`path_a_chunks.py` targets `TARGET_WORDS = 380` with `OVERLAP_WORDS = 60`, which was chosen
+against bge's 512-token limit on the assumption that 380 words fit. Measured with the
+model's own tokenizer over a 400-chunk sample, they do not:
+
+```
+words   mean 393                       (TARGET_WORDS = 380 - the chunker is doing its job)
+tokens  mean 546, median 569, max 742  (financial prose tokenises worse than plain English)
+over 512: 288/400 = 72%
+```
+
+Each chunk also carries a `TICKER fiscal YYYY 10-K | Section |` header - 58 characters, **20
+tokens**, identical for every chunk of the same filing. It helps the bi-encoder, which sees
+one chunk at a time and benefits from knowing whose filing it is. It is pure cost to the
+cross-encoder, which is comparing chunks against each other and gets 20 of its 512 tokens
+spent on a string that is the same for all of them.
+
+| stage | limit | what it is given | fits? |
+|---|---|---|---|
+| chunking (`path_a_chunks`) | - | sets 380 words / ~569 tokens | the source of every row below |
+| bge-large embedding (documents) | **512** (`max_seq_length`) | whole chunk, ~569 tokens | **no - 72% truncated**, silently |
+| bge query embedding | 512 | prefix + question, ~30 tokens | yes |
+| gemini-embedding-001 (documents) | 2,048 | whole chunk, ~569 tokens | yes |
+| gemini query embedding | 2,048 | question, ~20 tokens | yes |
+| **bge-reranker-base** | **512** (`model_max_length`) | query **+** chunk, ~590 tokens | **no - truncated, and it is the ranker** |
+| synthesis prompt | Qwen 32k / Gemini 1M | `TOP_K`=6 x `PASSAGE_CHARS`=3,700 cap, ~3.9k tokens | yes, comfortably |
+| synthesis output | `MAX_NEW_TOKENS = 700` | the answer | yes |
+
+So the two models that decide **what gets retrieved and in what order** are the only two
+that cannot see a whole chunk, and the generous limits are all downstream where it does not
+matter. `PASSAGE_CHARS = 3,700` never binds: the longest chunk is 3,627 characters.
+
+**It is not theoretical.** Running all four arms on 33 labelled questions:
+
+| embedder | reranker | recall@1 | recall@3 | recall@6 | mrr |
+|---|---|---|---|---|---|
+| bge | off | 21.2% | 60.6% | 66.7% | 0.408 |
+| bge | on | 36.4% | 63.6% | 75.8% | 0.511 |
+| gemini | off | **48.5%** | **78.8%** | **87.9%** | **0.636** |
+| gemini | on | 36.4% | 66.7% | 78.8% | 0.516 |
+
+The reranker **levels** them. With it on, the two embedders land within 0.005 MRR of each
+other and their missed sets differ by one question - the cross-encoder overwrites whatever
+ordering it was handed and substitutes its own, so the result stops depending on the
+embedder. That lifts bge, whose own embeddings are truncated at the same 512, and drags
+gemini down, whose embeddings saw the whole chunk. A reranker's ceiling is its own quality,
+and this one is reading a truncated passage.
+
+**This did not surface earlier because no reranker arm had ever been run**, not because the
+sample was small. Every run before 2026-11-17 was reranker-off, on 9, 10 or 33 questions.
+The bge truncation has been present in every embedding since the store was built and is
+still unmeasured on its own - the bge-off row above is the only evidence, and it cannot
+separate "truncated input" from "weaker model".
+
+**Fixes, cheapest first.** The first two need no re-embedding:
+
+1. Strip the 20-token header before reranking. Free, and it is waste in that budget.
+2. Rerank a window rather than the whole chunk - the middle, or score halves and take the
+   max - so the tail is not invisible.
+3. Use a long-context reranker (`bge-reranker-v2-m3`, 8k). Bigger and slower, but it would
+   see the passage.
+4. Re-chunk to ~300 words so everything fits in 512. The real fix and the expensive one: it
+   moves every chunk boundary, which invalidates both embeddings and every gold span.
+
+Until one of them lands, **the reranker should be off**. The best configuration measured is
+gemini embeddings with no reranker, and pinning the reranker on for the LLM arms - which was
+the plan - would hand every one of them a worse passage set.
+
+### O-32 - The evidence was retrieved and the model still would not connect it
+
+*"Why did Amazon's net income change in 2022?"* The answer:
+
+> Based on the provided evidence, the passages do not mention or explain Amazon's net
+> income for 2022, nor do they discuss why it changed.
+
+Retrieval had already found the answer. `000101872423000004_mda_0016` came back **second of
+six**, and it is the MD&A's `Other Income (Expense), Net` paragraph:
+
+> Other income (expense), net was $14.6 billion and $(16.8) billion during 2021 and 2022.
+> ... Included in other income (expense), net in 2021 and 2022 is a marketable equity
+> securities valuation gain (loss) of $11.8 billion and $(12.7) billion from our equity
+> investment in Rivian.
+
+The same chunk carries the $(3.2) billion tax benefit. Net income went from $33.4B to
+$(2.7)B; operating income fell $12.6B and other income swung $31.4B against them. Everything
+needed is on the page, in the passage that was handed to the model.
+
+It abstained because **no sentence contains the phrase "net income"**. The paragraph is
+titled for the line item it describes, not for the subtotal it feeds, and the model would
+not take the one step - operating income minus other expense minus tax is net income -
+that turns the retrieved text into the answer. This is not a retrieval failure. Ranked
+second of six, retrieval did its job.
+
+**Where this does and does not apply.** The Rivian loss sits **below** the operating income
+line, so it does not reduce operating income, and the system is right not to say it does.
+Asked *"Why did Amazon's operating income change in 2022?"* the same pipeline answered well
+- North America flipping to an operating loss on fulfillment, shipping, technology and
+content costs, AWS up on cost-structure productivity, all correctly cited - and never
+mentioned Rivian. Operating income fell for operating reasons; net income fell mostly for
+this one. The gap to close is the income-statement chain, not the attribution of Rivian to
+the wrong line.
+
+**It is doing what it was told.** `SYNTH_SYSTEM` says *"using ONLY the evidence provided.
+You never use outside knowledge"*, and the prompt says *"If it does not answer the question,
+say so plainly"*. Under a literal reading of "the evidence", a paragraph that never names
+the subtotal does not answer a question about the subtotal. The routing made it worse: the
+question went `qualitative`, so `quant()` never ran and the numbers block was empty - the
+model did not even have net income as a figure to reconcile against.
+
+**This pulls against O-27, and that is the point.** There the model was punished for doing
+arithmetic it was told not to do and getting it wrong. Here it is penalised for refusing to
+reason at all. The two are the same dial. What belongs in the prompt is not "compute more"
+but the structural fact that the statements have a known shape - revenue less cost of
+revenue is gross profit, operating income less other income (expense) and tax is net income
+- so a passage about a component is evidence about the subtotal it rolls into, and may be
+cited as such without recomputing any figure. That is a statement about what counts as
+relevant evidence, not a licence to improvise numbers, and it leaves O-27's prohibition on
+arithmetic intact.
+
+Not fixed. Two directions, independent: route a question naming a metric through `quant()`
+even when it reads as prose (same fix O-29 wants), so the subtotal is at least present as a
+figure; and give synthesis the income-statement relations so a component paragraph is
+admissible evidence for the line it feeds.
+
+### O-33 - Implementation point: a metric relation map, and subheading-aware retrieval
+
+The design for O-32, agreed but not built. Recorded now so it can be picked up cold.
+
+**The map.** Extend the `metrics` table - which already carries `statement` and prose
+relations in `description` ("Revenue minus cost of revenue", "cash_from_ops - capex") - with
+each metric's components and the heading patterns that name them in a filing. The router's
+metric then dissolves into its parts deterministically, with no model involvement:
+
+    net_income        <- operating_income, other_income_expense, income_tax_expense
+    operating_income  <- gross_profit, rnd_expense, sga
+    gross_profit      <- revenue, cost_of_revenue
+
+**One level, and ranked by magnitude.** Expanded transitively, `net_income` reaches every
+line on the statement and re-selects the whole MD&A. Expand one level, then let the numbers
+choose which components to chase: the bridge computation says which one actually moved -
+AMZN 2022 was other income $-31.4B against operating income $-12.6B and tax $+8.0B - so
+retrieval targets the heading for the largest contributor. The narrative targeting is driven
+by the arithmetic, which keeps it deterministic and keeps `top_k` from being flooded.
+
+**Retrieval: reserved slots, not a distance boost.** Of `k=6`, four slots go to cosine order
+as today and up to two are reserved for chunks whose `subheading` matches a component
+pattern, each filled by the best cosine among the matches; an unfilled reserved slot falls
+back to cosine, so the count never drops.
+
+A distance boost was considered and rejected on measured grounds. In the AMZN net income run
+all 21 candidates span **0.077** of cosine distance, ranks 1-6 span 0.032, and adjacent ranks
+differ by 0.000-0.006 (ranks 10, 11 and 12 are all 0.298). So a boost below ~0.005 is inside
+the noise and one above ~0.077 overrides the ranking entirely; the usable window is narrow
+enough that the constant decides the behaviour and nothing but tuning can choose it. Worse,
+the band is embedder-specific, so a weight fitted on `gemini-embedding-001` is wrong on bge -
+which would corrupt the 8-run comparison. Reserved slots introduce no constant, cap the
+damage at two of six, behave identically on both embedders, and are a guarantee rather than a
+nudge. If the hard partition proves too blunt the refinement is reciprocal rank fusion over
+the dense and heading orderings - scale-free and graded - not a distance boost.
+
+**What the code already gives us.** `order` is the single place ranking is decided and `kept`
+the single place truncation happens (`qa_pipeline.py:925`), and `candidates` already records
+per-candidate why it survived - so a reserved-slot keep can state "heading matched", and the
+trace explains itself. Note `subheading` is in the Chroma metadata but is **not** copied into
+the `hit` dict, so synthesis never sees the heading a passage sat under; that is a two-line
+fix worth making regardless.
+
+**Two facts that shape the work.** Chroma metadata filters do not substring-match, so the
+pattern test runs in Python over a widened `RETRIEVE_K`, not in the `where` clause. And the
+heading vocabulary is far smaller than `EXTENSION_TAGS` was: across all ten companies one
+metric family needs about six patterns - `Other Income (Expense), Net`, `Other income, net`,
+`Non-Operating Income and Expenses`, `Income Taxes`, `Income Tax Provision (Benefit)`,
+`Effective tax rate`. Headings converge where XBRL tags diverge. 23% of MD&A subheadings
+contain a digit (a table row captured as a heading, e.g. `Effective tax rate 13.9 % 16.4 %`);
+match on a substring pattern rather than demanding a clean heading and those still land in
+the right neighbourhood.
+
+**Prerequisite.** `other_income_expense` and `income_tax_expense` are not among the 24
+metrics, so the net income bridge cannot be computed today - it would leave a ~$31B residual
+with nothing to attribute it to. Both are standard tags (`NonoperatingIncomeExpense`,
+`IncomeTaxExpenseBenefit`): an ingestion addition, not a modelling problem.
+
+**Scope.** This does not close O-32 on its own. There the Rivian chunk was already second of
+six and the model refused it anyway; reserved slots fix the different failure where a
+component passage falls below the cut. Both come out of the same map, which is the argument
+for building the map first.
+
+**It is measurable without the LLM.** For every (metric, filing) pair, does a
+component-heading chunk appear in the top `k`? A pure retrieval number, and unlike the 30/30
+provenance result of I-33 it is not circular.
