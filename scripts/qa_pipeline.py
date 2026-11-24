@@ -110,7 +110,20 @@ MAX_PER_FILING = int(os.environ.get("CAPSTONE_MAX_PER_FILING", "0"))
 # candidate, which is why it reranks a shortlist the dense search produced rather than
 # the corpus. Off by default so the baseline stays the plain dense retriever.
 USE_RERANKER      = os.environ.get("CAPSTONE_RERANK", "0") == "1"
-RERANK_MODEL      = "BAAI/bge-reranker-base"
+# bge-reranker-base caps at 512 tokens (`model_max_length`, and the architecture's
+# max_position_embeddings is 514, so it cannot be raised). Our chunks are 569 tokens at the
+# median and 72% exceed 512, measured with the model's own tokenizer - so the cross-encoder
+# silently scored a truncated passage, and reranking made retrieval WORSE: it levelled both
+# embedders to its own quality, lifting bge and dragging gemini down from 48.5% to 36.4%
+# recall@1 (O-31).
+#
+# v2-m3 is the same library and the same call. Its architecture allows 8,192 tokens, but
+# BAAI fine-tuned it at 1,024 and recommend that, so 1,024 is the number to use - not 8,192.
+RERANK_MODEL      = os.environ.get("CAPSTONE_RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+# MUST be passed explicitly. sentence-transformers defaults CrossEncoder to 512 whatever the
+# model allows, so swapping the model name alone would keep truncating and the bigger model
+# would look like no improvement at all.
+RERANK_MAX_LEN    = int(os.environ.get("CAPSTONE_RERANK_MAX_LEN", "1024"))
 RERANK_CANDIDATES = 50    # fetched from Chroma when reranking, instead of RETRIEVE_K
 PASSAGE_CHARS  = int(os.environ.get("CAPSTONE_PASSAGE_CHARS", "3700"))
                        # per-passage ceiling in the synthesis prompt. Above the longest
@@ -253,8 +266,11 @@ def get_reranker():
     global reranker
     if reranker is None:
         from sentence_transformers import CrossEncoder
-        reranker = CrossEncoder(RERANK_MODEL)
-        print(f"reranker: {RERANK_MODEL} over {RERANK_CANDIDATES} candidates")
+        reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
+        # The length is printed because it is the setting that decides whether the model
+        # sees the passage, and it is the one that fails silently when wrong.
+        print(f"reranker: {RERANK_MODEL} at max_length={RERANK_MAX_LEN} "
+              f"over {RERANK_CANDIDATES} candidates")
     return reranker
 
 
