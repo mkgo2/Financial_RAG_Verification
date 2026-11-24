@@ -2811,3 +2811,48 @@ for building the map first.
 **It is measurable without the LLM.** For every (metric, filing) pair, does a
 component-heading chunk appear in the top `k`? A pure retrieval number, and unlike the 30/30
 provenance result of I-33 it is not circular.
+
+
+### D-54 - `year_basis`: the fiscal/calendar choice is a parameter, not model arithmetic
+
+The router prompt used to say *"Years are CALENDAR years. A fiscal year mentioned in the
+question maps to the calendar year holding most of it."* Mapping was the only instruction -
+nothing carried the basis forward, because `start_year` / `end_year` were the only year
+fields and both `quant()` and `retrieve()` filtered on `calendar_year` alone. So the
+conversion happened inside the model, invisibly, and a question asking for "fiscal 2024"
+depended on the router silently subtracting one before anything checkable happened. That is
+the one piece of arithmetic the pipeline still left to the LLM (against D-36).
+
+Both stores already carry both columns - `financial_facts`, `v_ratios` and the chunk
+metadata all have `calendar_year` and `fiscal_year` - so the basis becomes a column choice:
+
+- router returns `year_basis` ("calendar" | "fiscal"), validated against `YEAR_BASES`
+- `quant()` picks `ycol`, used in the BETWEEN, the ORDER BY, and every printed span
+- `retrieve()` picks `ykey` for the Chroma metadata filter
+- the prompt now says *do not convert them yourself* - the fiscal years the question names
+  go through unchanged
+
+Verified: "NVDA revenue, fiscal 2024" and "NVDA revenue, calendar 2023" both return
+$60,922,000,000 - the same row reached through different columns.
+
+**Calendar stays the default, and fiscal is single-company only.** A fiscal year is a label
+each company sets for itself: "fiscal 2023" is calendar 2023 for AMD and calendar 2022 for
+NVIDIA. Only MSFT, NVDA and ORCL are offset (by +1); the other seven have fiscal equal to
+calendar. A cross-company fiscal query would compare periods that do not line up while
+looking entirely ordinary, so `route()` forces the basis back to calendar unless exactly one
+ticker is named, and traces that it did. D-13 is unchanged - calendar remains the comparison
+axis; fiscal is an explicitly-requested override.
+
+**The fiscal window ends a year later than the calendar one.** `FISCAL_WINDOW` is
+(2016, 2026), because MSFT, NVDA and ORCL each have a fiscal 2026 covering calendar 2025.
+The old prompt advertised 2016-2025 for every purpose, so "Microsoft's revenue in fiscal
+2026" would have been declined as out of range despite being present. `FISCAL_WINDOW` and
+`OFFSET_TICKERS` are both read from `filings` at import, so adding a company cannot leave
+the prompt stale, and the I-41 route guard now bounds years by whichever window the basis
+selects.
+
+**Backward compatible on purpose.** Both paths read `params.get("year_basis")`, not
+`params[...]`, so `evaluate.py`'s `gold_filter()` - which builds a fixed filter from the
+sheet and has no such key - keeps working and defaults to calendar. Scoring basis accuracy
+would need an `expected_year_basis` column in the workbook and a `year_basis_exact` field in
+`evaluate.py`; neither is added yet.

@@ -470,6 +470,21 @@ that look alike but need different work - the professor's near-identical pairs:
 ROUTES = ["quantitative", "qualitative", "hybrid", "unsupported"]
 COMPUTATIONS = ["value", "change", "percent_change", "average", "trend"]
 SECTIONS = ["risk_factors", "mda", "any"]
+YEAR_BASES = ["calendar", "fiscal"]
+
+# D-13 made calendar the comparison axis, and it stays the default - "fiscal 2023" is
+# calendar 2023 for AMD and calendar 2022 for NVIDIA, so a cross-company fiscal query
+# compares periods that do not line up. But a question that SAYS "fiscal 2024" should
+# be answerable as asked, and the conversion belongs in the WHERE clause, not in the
+# model's head: both stores carry both columns, so the basis is a parameter rather
+# than arithmetic. Derived from the database so adding a company cannot leave the
+# prompt stale - and note the fiscal window ends a year later than the calendar one,
+# because MSFT, NVDA and ORCL all have a fiscal 2026.
+FISCAL_WINDOW = tuple(conn.execute(
+    "SELECT MIN(fiscal_year), MAX(fiscal_year) FROM filings").fetchone())
+OFFSET_TICKERS = [r[0] for r in conn.execute(
+    "SELECT ticker FROM filings GROUP BY ticker "
+    "HAVING MAX(fiscal_year - calendar_year) = 1 ORDER BY ticker")]
 
 ROUTER_SYSTEM = (
     "You route questions about SEC 10-K filings. You never answer the question itself. "
@@ -484,6 +499,9 @@ What the system holds:
 - stored metrics: {fact_metrics}
 - computed metrics: {view_metrics}
 - calendar years {y0}-{y1} (PLTR only from 2020)
+- fiscal years {f0}-{f1}. {offset} label a fiscal year ONE AHEAD of the calendar year
+  it mostly covers, so NVDA fiscal 2024 is calendar 2023. For every other company the
+  fiscal year equals the calendar year.
 - narrative sections: risk_factors (Item 1A), mda (Item 7)
 
 Routes:
@@ -491,13 +509,15 @@ Routes:
 - "qualitative": reasons, explanations, descriptions, risks - needs filing text.
 - "hybrid": needs both, e.g. "did revenue grow and what did management say caused it".
 - "unsupported": outside what the system holds - a company not listed, a year outside
-  {y0}-{y1}, stock prices, forecasts, or a metric that is not in the lists above.
+  {y0}-{y1} calendar or {f0}-{f1} fiscal, stock prices, forecasts, or a metric that is
+  not in the lists above.
 
 Reply with exactly this JSON:
 {{"route": one of {routes},
  "tickers": [tickers mentioned, [] means all companies],
- "start_year": calendar year or null,
- "end_year": calendar year or null,
+ "year_basis": one of {year_bases},
+ "start_year": year on that basis, or null,
+ "end_year": year on that basis, or null,
  "metric": one metric name from the lists or null,
  "computation": one of {computations},
  "section": one of {sections},
@@ -505,8 +525,12 @@ Reply with exactly this JSON:
  "confidence": 0.0 to 1.0}}
 
 Rules:
-- Years are CALENDAR years. A fiscal year mentioned in the question maps to the calendar
-  year holding most of it.
+- Default to "year_basis": "calendar". Calendar is the only basis on which companies
+  are comparable, so use it unless the question explicitly says otherwise.
+- If the question explicitly names a FISCAL year ("fiscal 2024", "FY24", "in its
+  fiscal year"), set "year_basis": "fiscal" and put the fiscal years the question
+  names in start_year / end_year UNCHANGED. Do not convert them yourself - the
+  database holds both columns and will do it.
 - The year range above is a FACT about this database, not a prediction. Every year in it
   is present, including the most recent one, whose 10-Ks were filed the following year.
   Judge a year by that range alone - never by whether you expect the data to exist yet.
@@ -521,8 +545,9 @@ def route(question):
     prompt = ROUTER_PROMPT.format(
         question=question, tickers=", ".join(TICKERS),
         fact_metrics=", ".join(FACT_METRICS), view_metrics=", ".join(VIEW_METRICS),
-        y0=WINDOW[0], y1=WINDOW[1], routes=ROUTES, computations=COMPUTATIONS,
-        sections=SECTIONS)
+        y0=WINDOW[0], y1=WINDOW[1], f0=FISCAL_WINDOW[0], f1=FISCAL_WINDOW[1],
+        offset=", ".join(OFFSET_TICKERS), routes=ROUTES, computations=COMPUTATIONS,
+        sections=SECTIONS, year_bases=YEAR_BASES)
     trace("route", "prompt built from the DB vocabulary, sent to llm()", prompt)
     out = llm_json(prompt, system=ROUTER_SYSTEM)
     trace("route", "raw reply from llm(), before any parsing", last_raw.get("text", ""))
@@ -531,6 +556,7 @@ def route(question):
     # A schema keeps the parse honest; it says nothing about whether the route is RIGHT,
     # which is exactly what the router-accuracy evaluation has to measure.
     r = {"route": "hybrid", "tickers": [], "start_year": None, "end_year": None,
+         "year_basis": "calendar",
          "metric": None, "computation": "value", "section": "any",
          "reasoning": "router failed to parse - defaulted to hybrid", "confidence": 0.0,
          "raw": ""}
@@ -539,6 +565,7 @@ def route(question):
     r["route"] = r["route"] if r["route"] in ROUTES else "hybrid"
     r["computation"] = r["computation"] if r["computation"] in COMPUTATIONS else "value"
     r["section"] = r["section"] if r["section"] in SECTIONS else "any"
+    r["year_basis"] = r["year_basis"] if r["year_basis"] in YEAR_BASES else "calendar"
     # I-43: exact matching here made two silent failures possible. A ticker the model
     # wrote in lower case was dropped, and quant() reads an empty ticker list as "every
     # company" - so a question about NVIDIA quietly became a question about all ten. A
@@ -563,6 +590,14 @@ def route(question):
                "metric dropped": asked_metric if r["metric"] is None else "none",
                "consequence": ("all companies will be queried" if not r["tickers"]
                                and _lost else "")})
+    # A fiscal year is a label each company sets for itself, so "fiscal 2023" denotes a
+    # different period for AMD than for NVIDIA. Comparing them is meaningless, and the
+    # answer would look perfectly ordinary while doing it. One named company, or calendar.
+    if r["year_basis"] == "fiscal" and len(r["tickers"]) != 1:
+        trace("route", "year_basis forced back to calendar - fiscal years are not "
+                       "comparable across companies", {"tickers": r["tickers"] or "all"})
+        r["year_basis"] = "calendar"
+
     r["raw"] = last_raw.get("text", "")
     for y in ("start_year", "end_year"):
         r[y] = int(r[y]) if isinstance(r[y], (int, float, str)) and str(r[y]).isdigit() else None
@@ -584,18 +619,19 @@ def route(question):
         named = (out or {}).get("tickers") or []
         asked_metric = (out or {}).get("metric")
         years = [y for y in (r["start_year"], r["end_year"]) if y is not None]
+        bounds = FISCAL_WINDOW if r["year_basis"] == "fiscal" else WINDOW
         grounds_hold = (
             not r["tickers"]                                  # no valid company named
             or [t for t in named if t not in TICKERS]         # it named one we do not hold
             or not r["metric"]                                # no real metric
             or (asked_metric and asked_metric not in METRICS)  # it asked for an unreal one
-            or any(not WINDOW[0] <= y <= WINDOW[1] for y in years))
+            or any(not bounds[0] <= y <= bounds[1] for y in years))
         if not grounds_hold:
             r["route"] = "qualitative" if r["section"] in ("risk_factors", "mda") else "quantitative"
             trace("route", "ROUTE OVERRIDDEN - the stated grounds are false (I-41)",
                   {"said": "unsupported", "because": r["reasoning"],
                    "but": {"metric": r["metric"], "tickers": r["tickers"],
-                           "years": years or "none given"},
+                           "years": years or "none given", "basis": r["year_basis"]},
                    "routed": r["route"]})
             r["reasoning"] = (f"router said unsupported - \"{r['reasoning']}\" - but the "
                               f"metric, company and years it extracted are all valid, so "
@@ -630,14 +666,19 @@ def quant(params):
         y0 = max(WINDOW[0], y0 - 1)
         trace("quant", f"change over a single year: widened the range to {y0}-{y1}")
     marks = ",".join("?" * len(tickers))
+    # Both stores carry both year columns, so honouring a fiscal-year question is a
+    # column choice, not arithmetic. Picked from a two-item whitelist, never from
+    # model text, so it is safe to interpolate into the SQL.
+    ycol = "fiscal_year" if params.get("year_basis") == "fiscal" else "calendar_year"
     trace("quant", "router nulls resolved into concrete filters",
           {"metric": metric, "source": METRICS[metric]["source"], "unit": METRICS[metric]["unit"],
-           "tickers": tickers, "y0": y0, "y1": y1, "placeholders": marks})
+           "tickers": tickers, "y0": y0, "y1": y1, "placeholders": marks,
+           "year_basis": params.get("year_basis", "calendar"), "year_column": ycol})
 
     if METRICS[metric]["source"] == "view":
         sql = (f"SELECT ticker, calendar_year, fiscal_year, {metric} AS value, "
                f"accession_number FROM v_ratios WHERE ticker IN ({marks}) "
-               f"AND calendar_year BETWEEN ? AND ? ORDER BY ticker, calendar_year")
+               f"AND {ycol} BETWEEN ? AND ? ORDER BY ticker, {ycol}")
         args = (*tickers, y0, y1)
     else:
         sql = (f"SELECT f.ticker, f.calendar_year, f.fiscal_year, f.value, f.unit, "
@@ -647,7 +688,7 @@ def quant(params):
                f"f.restated_in, f.restated_in_filed, f.tag_conflict, fl.doc_url "
                f"FROM financial_facts f JOIN filings fl USING (accession_number) "
                f"WHERE f.ticker IN ({marks}) AND f.metric = ? "
-               f"AND f.calendar_year BETWEEN ? AND ? ORDER BY f.ticker, f.calendar_year")
+               f"AND f.{ycol} BETWEEN ? AND ? ORDER BY f.ticker, f.{ycol}")
         args = (*tickers, metric, y0, y1)
 
     last_query["sql"], last_query["args"] = sql, list(args)
@@ -684,9 +725,9 @@ def quant(params):
 
     comp, out = params["computation"], []
     for tk, g in rows.groupby("ticker"):
-        g = g.sort_values("calendar_year")
+        g = g.sort_values(ycol)
         first, last = g.iloc[0], g.iloc[-1]
-        span = f"{int(first['calendar_year'])}->{int(last['calendar_year'])}"
+        span = f"{int(first[ycol])}->{int(last[ycol])}"
         if comp == "change":
             out.append(f"{tk}: {fmt_delta(last['value'] - first['value'])} change ({span}, "
                        f"{fmt(first['value'])} -> {fmt(last['value'])})")
@@ -696,10 +737,10 @@ def quant(params):
                        f"{fmt(first['value'])} -> {fmt(last['value'])})")
         elif comp == "average":
             out.append(f"{tk}: average {fmt(g['value'].mean())} over "
-                       f"{int(g['calendar_year'].min())}-{int(g['calendar_year'].max())}")
+                       f"{int(g[ycol].min())}-{int(g[ycol].max())}")
         else:
             out.append(f"{tk}: " + ", ".join(
-                f"{int(r.calendar_year)}={fmt(r.value)}" for r in g.itertuples()))
+                f"{int(getattr(r, ycol))}={fmt(r.value)}" for r in g.itertuples()))
     flags = []
     if "restated" in rows and rows["restated"].any():
         flags.append("some values were restated after their original filing")
@@ -886,18 +927,20 @@ def retrieve(question, params, k=None):
     # Deliberately limited to a TWO-year span. Over a longer range - "how did margin move
     # from 2016 to 2025 and what did management say" - the narrative genuinely spans many
     # filings, and collapsing to the last one would throw the question away.
+    ykey = "fiscal_year" if params.get("year_basis") == "fiscal" else "calendar_year"
     y0, y1 = params["start_year"], params["end_year"]
     narrow = (params["computation"] in ("change", "percent_change")
               and y0 and y1 and y1 - y0 == 1)
     if narrow:
-        where.append({"calendar_year": y1})
+        where.append({ykey: y1})
         trace("retrieve", f"two-year change: narrative filtered to the later filing "
-                          f"(calendar {y1}), not {y0}-{y1}")
+                          f"({params.get('year_basis', 'calendar')} {y1}), "
+                          f"not {y0}-{y1}")
     else:
         if y0:
-            where.append({"calendar_year": {"$gte": y0}})
+            where.append({ykey: {"$gte": y0}})
         if y1:
-            where.append({"calendar_year": {"$lte": y1}})
+            where.append({ykey: {"$lte": y1}})
     where = where[0] if len(where) == 1 else ({"$and": where} if where else None)
     trace("retrieve", "metadata filter built from the router params", where)
 
