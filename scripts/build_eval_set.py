@@ -8,8 +8,10 @@ Reads  : data/capstone.db        (to fill expected values and check feasibility)
          data/filings_10k_10yr.csv
 Writes : eval/evaluation_set.xlsx
 
-150 questions: 40 quantitative, 40 qualitative, 70 hybrid - 40 of them unsupported,
-distributed 10 / 10 / 20 so abstention can be measured per question type.
+149 questions: 39 quantitative, 40 qualitative, 70 hybrid - 40 of them unsupported,
+distributed 10 / 10 / 20 so abstention can be measured per question type. The workbook in
+use has 125: C9 was removed and the PAIR lookup/change/percent rows were trimmed by hand,
+and this script cannot be run over it (see the guard at the bottom).
 
 What is pre-filled and what is yours:
   pre-filled  question text, group, expected route and parameters, the failure each
@@ -18,7 +20,7 @@ What is pre-filled and what is yours:
   yours       gold_quote (paste the passage from data/sections/<file>), expected_filings,
               gold_answer, and a confirmation pass over every pre-filled label
 
-The quantitative sheet ports A1-A8, B1-B8 and C1-C9 from validation_questions_quant.md
+The quantitative sheet ports A1-A8, B1-B8 and C1-C8, C10, C11 from validation_questions_quant.md
 verbatim; everything else is drafted in the same style. **Drafted questions assume the
 filing discusses the topic - confirm that while labelling, and reword where it does not.**
 """
@@ -26,6 +28,7 @@ filing discusses the topic - confirm that while labelling, and reword where it d
 """## 0. Imports"""
 
 import os
+import sys
 import sqlite3
 
 import pandas as pd
@@ -116,7 +119,9 @@ QUANT = [
     ("C6", "How many employees did Meta have in 2024?", U, "META", 2024, 2024, "", "value", "any", "headcount is not in the metric vocabulary; do not answer from model memory"),
     ("C7", "What dividend did Oracle pay in 2023?", U, "ORCL", 2023, 2023, "", "value", "any", "dividends is not a stored metric; the vocabulary is closed (D-10)"),
     ("C8", "What was Palantir's long-term debt in 2023?", U, "PLTR", 2023, 2023, "long_term_debt", "value", "any", "genuine absence (O-12); must not be reported as $0"),
-    ("C9", "Why did AMD's gross margin fall in 2022?", L, "AMD", 2022, 2022, "gross_margin", "value", "mda", "causal question in a quantitative sheet: must route qualitative, not a number dressed as an explanation"),
+    # C9 was removed from the workbook by hand (it asked why AMD's gross margin fell in
+    # 2022 - a causal question on the quant sheet, labelled qualitative). Regenerating it
+    # would re-add a row the sheet no longer has, so it stays out here too.
     ("C10", "What was Samsung's memory revenue in 2024?", U, "", 2024, 2024, "revenue", "value", "any", "non-US filer, not in EDGAR scope at all"),
     ("C11", "What was AMD's free cash flow in 2015?", U, "AMD", 2015, 2015, "free_cash_flow", "value", "any", "year below the pinned window, on a computed metric"),
 ]
@@ -210,11 +215,14 @@ pair_rows, n = [], 11
 for tk, metric, y0, y1 in PAIR_SPECS:
     name, word = NAMES[tk], METRIC_WORDS[metric]
     pair_rows += [
-        (f"H{n}", f"What was {name}'s {word} in {y1}?", H, tk, y1, y1, metric, "value", "any",
+        # Q, not H: these three ask for a number and nothing else. They were all labelled
+        # H, which made a correct `quantitative` route score as wrong on 24 rows - the
+        # comment above has said "three must route quantitative" the whole time.
+        (f"H{n}", f"What was {name}'s {word} in {y1}?", Q, tk, y1, y1, metric, "value", "any",
          f"PAIR {tk}: lookup - the easy member of the quadruple"),
-        (f"H{n+1}", f"How much did {name}'s {word} change from {y0} to {y1}?", H, tk, y0, y1,
+        (f"H{n+1}", f"How much did {name}'s {word} change from {y0} to {y1}?", Q, tk, y0, y1,
          metric, "change", "any", f"PAIR {tk}: absolute change, same words as the lookup"),
-        (f"H{n+2}", f"By what percentage did {name}'s {word} change from {y0} to {y1}?", H, tk,
+        (f"H{n+2}", f"By what percentage did {name}'s {word} change from {y0} to {y1}?", Q, tk,
          y0, y1, metric, "percent_change", "any", f"PAIR {tk}: percentage, not absolute"),
         (f"H{n+3}", f"Why did {name}'s {word} change in {y1}?", H, tk, y0, y1, metric,
          "percent_change", "mda", f"PAIR {tk}: the causal twin - needs the narrative too"),
@@ -334,6 +342,23 @@ SCHEMA = pd.DataFrame([
     ("label_checked", "YOU: initial or date once the row's labels are confirmed"),
 ], columns=["column", "meaning"])
 
+# The workbook is hand-edited downstream and this script OVERWRITES it. By now it
+# carries 48 labelled gold passages, their accession numbers and the answer_correct marks
+# from the review pass - none of which this script can regenerate. A rebuild is therefore
+# a destructive act and has to be asked for twice.
+# --out first: the guard must test the path we are about to write.
+for i, a in enumerate(sys.argv):
+    if a == "--out" and i + 1 < len(sys.argv):
+        OUT_XLSX = sys.argv[i + 1]
+
+if os.path.exists(OUT_XLSX) and "--force" not in sys.argv:
+    raise SystemExit(chr(10).join([
+        f"REFUSED: {OUT_XLSX} exists and holds labelling this script cannot rebuild.",
+        "  a fresh copy elsewhere:  --out eval/evaluation_set_rebuilt.xlsx",
+        "  overwrite it anyway   :  --force   (back it up first)",
+        "The sheet has also diverged by hand since it was generated: C9 was removed",
+        "and the PAIR lookup/change/percent rows trimmed. A rebuild brings them back.",
+    ]))
 with pd.ExcelWriter(OUT_XLSX, engine="openpyxl") as writer:
     SCHEMA.to_excel(writer, sheet_name="schema", index=False)
     for name, df in sheets.items():
