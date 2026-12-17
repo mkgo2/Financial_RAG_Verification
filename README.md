@@ -16,10 +16,10 @@ anything; add to it when you change something.
 | `scripts/` | the pipeline, run in order (below) | Colab-style `.py`; each resolves paths from the repo root |
 | `data/` | pipeline inputs and outputs: CSVs, `capstone.db`, `sections/`, `chroma/`, `cache/` | everything here is **rebuildable**; large items are git-ignored |
 | `ground_truth/` | `ground_truth_manual.csv` (hand-checked values, an INPUT) and `ground_truth_report.csv` (verification output) | the manual file is the only hand-maintained data file |
-| `eval/` | evaluation question sets (`validation_questions_quant.*`) | expected answers come from the database, not from memory |
+| `eval/` | the 150-question evaluation workbook and the plan behind it | expected answers come from the database, not from memory |
 | `reports/` | run logs and evaluation output (`embed_log.csv`, ...) | |
 | `analysis/` | cost model and cost analysis (xlsx, docx) | reviewed in NOTES Step 2 |
-| `docs/` | proposal PDF, earlier session handoffs | historical context |
+| `docs/` | proposal PDF, EDGAR/XBRL reference, embedding-backend note | background |
 | `notebooks/` | `capstone_colab.ipynb` builds the pipeline, `capstone_qa.ipynb` asks it questions | open from GitHub; see below |
 
 ## Run order
