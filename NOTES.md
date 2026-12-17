@@ -1002,8 +1002,10 @@ quantitative, 40 qualitative, 70 hybrid, with **40 unsupported distributed 10 / 
 so abstention is measured per question type rather than once globally.
 
 Generated, not hand-typed, so it can be rebuilt when a label scheme changes. A1-A8,
-B1-B8 and C1-C9 are ported verbatim from `validation_questions_quant.md`; the rest are
-drafted in the same style, each carrying a `test` column naming the failure it targets.
+B1-B8 and C1-C9 are ported verbatim from the preliminary quantitative draft that preceded
+this workbook; the rest are drafted in the same style. Every question carries a `test`
+column naming the failure it targets - for the ported ones that column is the draft's own
+rationale, which is why the draft itself is no longer kept.
 
 **73 expected values are pre-filled from `capstone.db`** - every single-company question
 with a year range. Verified against the hand-checked anchors: NVDA calendar 2024 revenue
@@ -2856,3 +2858,293 @@ selects.
 sheet and has no such key - keeps working and defaults to calendar. Scoring basis accuracy
 would need an `expected_year_basis` column in the workbook and a `year_basis_exact` field in
 `evaluate.py`; neither is added yet.
+
+
+### D-55 - A RAGAS question set for comparison only, built on the chunks we already have
+
+`notebooks/ragas_testset_colab.ipynb` generates a synthetic question set with RAGAS and
+writes it to `ragas_question_set.xlsx`. It is a **comparison artefact, not an evaluation**:
+nothing is scored against it, no pipeline is run on it, and it does not enter
+`eval/evaluation_set.xlsx`. The point is to look at RAGAS questions beside the hand-written
+ones and judge by eye whether a generator produces anything our own 150 do not - a sanity
+check on the workbook's coverage, not a second ground truth. D-13 and Step 13 stand.
+
+The workbook has three sheets: `ragas_questions`, mapped onto the same 19 columns as the
+eval sheets so the two can sit side by side; `ragas_raw`, the generator's own output
+untouched; and `run_info`, the configuration and model names of the run that produced them.
+Scope is AMZN and MSFT, fiscal 2022-24, `mda` and `risk_factors` - 312 candidate chunks in
+`data/chunks.csv`, of which 40 are sampled, seed 20261130.
+
+**It reads `data/chunks.csv`, and that is the whole reason for the notebook's shape.** RAGAS
+normally splits documents itself: `default_transforms` builds `DOCUMENT` nodes, splits them
+into `CHUNK` nodes, and runs its extractors over the result. Handed nodes that are already
+`CHUNK` it does nothing useful, so the transform pipeline is assembled by hand -
+`SummaryExtractor`, `CustomNodeFilter`, then `EmbeddingExtractor` / `ThemesExtractor` /
+`NERExtractor` in parallel, then `CosineSimilarityBuilder` and `OverlapScoreBuilder`. The
+docs name a `default_transforms_for_prechunked` helper; it does not exist in ragas 0.3.6,
+and `ThemesExtractor` is importable only from `ragas.testset.transforms.extractors.llm_based`,
+not the package it is documented under. The docs are ahead of the release.
+
+**Two pins that are not cosmetic.** `langchain-community>=0.4,<0.4.2`, because 0.4.2 removed
+`langchain_community.chat_models.vertexai` and `ragas/llms/base.py` imports it unguarded at
+module scope - ragas 0.3.6 will not import at all against 0.4.2. And the embedding model is
+`models/gemini-embedding-001`, the one `path_a_embed.py` already uses, with
+`task_type="SEMANTIC_SIMILARITY"`: these vectors compare chunk summaries to each other
+inside the knowledge graph, so the retrieval task types are the wrong ones here.
+
+
+### I-48 - A RAGAS run where every model call failed looked exactly like one that worked
+
+A run took 14,139 seconds and ended with `KnowledgeGraph(nodes: 150, relationships: 0)`, one
+warning per node about a missing summary, and no error. Every LLM and embedding call had
+failed. `apply_transforms` gathers coroutine results through `process_futures`, which catches
+an exception and puts it in the results list as an element; the list is then discarded. A
+transform that failed on all 150 nodes and one that succeeded on all 150 return the same
+thing: nothing.
+
+The cost came from the retry policy, not the failures. `RunConfig` defaults to
+`max_retries=10` with backoff to 60s per wait, so each node was attempted ten times by each
+of three LLM transforms - 4,500 attempts, which is exactly the error count the API console
+showed. Two details make that worse than it reads. The retry policy lives on the LLM
+wrapper, so passing a `RunConfig` to `apply_transforms` is not enough; it has to be set with
+`generator_llm.set_run_config(...)` or the default ten attempts stand. And
+`LangchainLLMWrapper.set_run_config` narrows `exception_types` to `RateLimitError` **only for
+OpenAI classes** - with a Gemini wrapper every exception is retried, a permanent 404
+included. A dead configuration therefore does not fail fast; it sleeps for four hours.
+
+I contributed to the silence. The `CosineSimilarityBuilder` was given a `filter_nodes`
+predicate requiring `summary_embedding` to be present, which is defensive and wrong here:
+without it the builder raises `ValueError` at plan time when a filtered node lacks the
+property, which is the loud failure this run needed. The guard converted it into
+`relationships: 0`.
+
+The notebook now has a preflight cell that lists the models the key can actually call,
+asserts both configured names appear in that listing, and then makes one real chat call and
+one real embedding call through the same wrapper objects the pipeline uses - the run cannot
+begin until each has succeeded once. The stats cell counts nodes carrying `summary`,
+`summary_embedding` and `entities` and raises with the stage named if any count is zero.
+`max_retries` is capped at 2 and `max_workers` at 1. The general point is D-36's: a stage
+that cannot tell success from total failure is not instrumented, however long it runs.
+
+
+### I-49 - The Gemini calls were 404s: `gemini-2.5-flash` is retired for new keys
+
+The preflight cell answered it on the first run:
+
+```
+404 NOT_FOUND  This model models/gemini-2.5-flash is no longer available to new users.
+Please update your code to use models/gemini-3.5-flash-lite
+```
+
+So it was never rate limiting. `generateContent` returns 404 for a key that has no history
+with the model, while `ListModels` still returns the name - which is why the earlier
+listing looked clean and why the assertion against that listing passed. A model being
+listed and a model being callable are two different facts, and only the second one can be
+established by calling it. That is the whole argument for a probe call over a capability
+check.
+
+My earlier reading of this - that `langchain-google-genai` was silently substituting a
+3.x model behind the 2.5 name - was wrong. The substitution is not happening in the
+client; Google is refusing the named model outright and *recommending* the replacement in
+the error body. Nothing was aliased.
+
+The fix was one line, and it was a line that should never have differed:
+`GEMINI_LLM = "gemini-3.5-flash-lite"`, which is the `CAPSTONE_GEMINI_LLM` default in
+`qa_pipeline.py` and what every other file in the repo names. The notebook was the only place
+carrying `gemini-2.5-flash` - a model this project does not use anywhere else. Generating
+the comparison set with a different model than the pipeline runs would also have made the
+comparison weaker, so the correct value was the project's existing one on both counts.
+Same class of error as the `text-embedding-004` slip in the same notebook: a model name
+invented for a new file instead of taken from the repo.
+
+
+### I-50 - Persona generation has its own pre-chunked blind spot, in a third place
+
+With the model name fixed the graph built, and `generate()` died immediately:
+
+```
+ValueError: No nodes that satisfied the given filer. Try changing the filter.
+```
+
+`generate_personas_from_kg` takes a `filter_fn` defaulting to `default_filter`, which is
+
+```python
+node.type.name == "DOCUMENT" and node.properties.get("summary_embedding") is not None
+```
+
+Every node in this graph is a `CHUNK`, because the chunks come from `data/chunks.csv`
+rather than from RAGAS splitting a document. So the filter matched nothing. This is the
+same assumption as D-55's transform problem and in fact the third place it surfaces -
+`default_transforms`, then `CosineSimilarityBuilder`, now persona generation. The library
+treats "pre-chunked input" as a supported mode in its documentation, but the default of
+every stage is written for the case where RAGAS did the splitting itself. Expect it
+wherever a stage has a node filter.
+
+**Fixed by supplying personas instead of deriving them.** `TestsetGenerator.persona_list`
+is a constructor field, and `generate()` calls `generate_personas_from_kg` only when it is
+`None`; passing a list skips the call. Three fixed readers are defined in `PERSONAS` -
+equity research analyst, risk and compliance officer, long-term retail investor - chosen
+to match the kinds of question the workbook already contains. A persona shapes the wording
+of a question rather than its subject, so fixing them costs nothing in coverage, removes
+three LLM calls, and makes successive runs comparable with each other.
+
+**Two sharp edges in how the list is consumed.** `generate()` does
+`random.shuffle(self.persona_list)` **in place** and then slices `[:num_personas]`, where
+`num_personas` defaults to 3. A list longer than that silently drops members, and which
+ones depends on the global RNG - so a run is not reproducible even with every other seed
+fixed. The notebook calls `random.seed(SEED)` immediately before `generate()` and passes
+`num_personas=len(personas)`.
+
+The `try/except TypeError` fallback around `generate()` is also gone. It was there in case
+the signature lacked `run_config`; v0.3.6 accepts it, and a bare `except TypeError` around
+a call that does the entire generation would have swallowed a genuine argument error and
+silently re-run the whole thing with different arguments. Same failure mode as I-48 -
+an exception handler that turns a loud error into a confusing one.
+
+
+### I-51 - `OverlapScoreBuilder` and `MultiHopSpecificQuerySynthesizer` disagree about a shape
+
+Generation failed with 11 pydantic errors, one per matched entity pair:
+
+```
+11 validation errors for ThemesPersonasInput
+themes.0  Input should be a valid string
+          [input_value=('Microsoft Corporation', 'Microsoft Corporation'), input_type=tuple]
+```
+
+The writer, in `transforms/relationship_builders/traditional.py`, stores the matched
+entities as 2-tuples:
+
+```python
+if verdict:
+    overlapped_items.append((x, y))
+```
+
+The reader, in `synthesizers/multi_hop/specific.py`, passes that list through unchanged
+unless it is a dict:
+
+```python
+themes = (list(overlapped_items.keys())
+          if isinstance(overlapped_items, dict) else overlapped_items)
+prompt_input = ThemesPersonasInput(themes=themes, personas=persona_list)
+```
+
+and `ThemesPersonasInput.themes` is declared `t.List[str]`. So v0.3.6 cannot run its own
+multi-hop-specific synthesizer on edges its own overlap builder produced. Two details make
+it worse than a plain type error. The guard directly above tests
+`isinstance(item, (str, Iterable))`, and a tuple is `Iterable`, so the one check meant to
+catch this passes it through. And the very next statement is
+
+```python
+combinations = [[item] if isinstance(item, str) else list(item) for item in themes]
+```
+
+which only makes sense for non-string items - the same function handles tuples in one line
+and forbids them in the line before. Unlike D-55's three pre-chunking assumptions this is
+not about our input shape: nothing we feed it changes the outcome.
+
+**Fixed in the graph, not in the library.** A cell before `kg.save()` rewrites
+`overlapped_items` on every overlap edge as a de-duplicated list of strings, keeping both
+members of each pair, and then asserts that no non-string survives. Both members because
+the pair is (entity from node A, entity from node B) matched at JARO_WINKLER >= 0.9, so
+they are near-spellings of one concept - `("Microsoft", "Microsoft Cloud")` - and either
+is a usable anchor. Each string then becomes its own single-element combination, so a node
+matches when its own `entities` contain it, which is what a bridge concept means.
+
+The dict branch would also have worked - a `{x: y}` mapping yields string keys - and it is
+clearly the shape the author had in mind. A flat list was chosen because the mapping
+direction carries no meaning here and `{x: y}` would silently drop every pair sharing an
+`x`, which on single-issuer filings is most of them.
+
+
+### I-52 - Scaling the graph: enrichment partitions, edges do not
+
+The 40-chunk run of D-55 covers two tickers and three years because entity overlap needs a
+narrow corpus to produce anything (a wide sample gives almost no cross-filing bridges and
+`default_query_distribution` then drops the multi-hop-specific synthesizer). The obvious
+way to widen it is to build a graph per ticker pair - AMZN+MSFT, AMZN+NVDA, and so on -
+and combine. Combining the **graphs** does not work, and the reason is worth keeping.
+
+Enrichment is per-node. A summary, themes, entities and an embedding depend only on that
+chunk's text, so a node enriched alone is identical to the same node enriched beside 6,000
+others. Relationships are not: both builders sweep all pairs **within the graph they are
+handed**. Concatenate the `nodes` and `relationships` of a per-ticker graph A and B and the
+result has zero A-B edges - not few, zero - so every cross-company bridge is missing and
+the widened run yields a narrower question space than the 40-chunk one. The correct
+decomposition is by stage, not by subset: enrich once over the union and persist
+(`kg.save()` already does this), then build edges over the whole node set.
+
+**Pairwise runs are fine for edge building, with two conditions.** Enrich every selected
+chunk once and assemble each pair's graph from cached nodes, or MSFT's chunks are
+summarised in all nine pairs containing MSFT for identical output. And keep only edges
+whose endpoints differ in ticker, running intra-company graphs once per ticker, or every
+within-MSFT bridge reappears nine times and single-company questions swamp the set. With
+both, 10 tickers is 10 intra-runs plus 45 cross-runs and the partitioning is a complete,
+non-redundant cover of the pair space.
+
+**The cost is linear in money and quadratic in CPU, which is the opposite of the
+assumption.** Edge building makes no model calls at all: cosine is a matrix product and
+overlap is string distance. But `OverlapScoreBuilder` is a pure-Python nested loop over
+every node pair times every entity pair. At the full 6,986 chunks with ~20 entities each
+that is ~24M node pairs x ~400 comparisons, order 10 billion Jaro-Winkler calls driven from
+Python - hours of CPU, with no knob in the library. Enrichment, meanwhile, is ~4 LLM calls
+per node, so ~28,000 calls for the full corpus, which at `MAX_WORKERS = 1` on a free-tier
+key is not a plan.
+
+**Blocking fixes the cost and the bridge quality together, and they are one problem.** Build
+an inverted index `entity -> {node_ids}`, drop entities whose document frequency exceeds a
+ceiling, and compare only pairs co-occurring in a surviving posting list. The comparison set
+collapses, and the surviving edges are the selective ones - the frequency ceiling *is* the
+IDF cut that D-55's `OVERLAP_MIN` only approximates. Note which direction the problem scales
+in: more chunks per issuer makes the company-name bridge more common in absolute terms, so a
+threshold tuned at 312 chunks does not transfer to 6,986. Match density is scale-invariant,
+which sounds reassuring and means the junk-edge count grows with the corpus.
+
+**The company name is a high-value bridge across tickers and worthless within one.** This is
+the non-obvious part. An AMZN chunk naming Microsoft is a competitive-landscape passage;
+paired with an MSFT chunk about Azure it supports a question that genuinely needs both
+filings. Inside MSFT's own filing the same string is in nearly every chunk and selects
+nothing. So a hand-written stoplist of issuer names - the obvious cleanup, and what the
+`('Microsoft', 'Microsoft')` pairs in the I-51 traceback invite - would delete the best
+cross-company edges. Frequency relative to the pool, not the identity of the token, is what
+separates signal from noise, and IDF gets that right where a stoplist cannot. Restricting
+each pair-run to cross-ticker edges also removes the self-referential overlap for free.
+
+**Not actually the direction to go, though.** Production eval sets are mostly mined from
+real queries and grown by incident, with synthetic generation as a cold-start device and a
+regression smoke test; golden sets stay in the hundreds because the binding constraint is
+verification, not generation. 45 pair-runs at 40 questions each is 1,800 questions nobody
+can hand-check, so questions-per-pair should be set backwards from the labelling budget -
+two or three - at which point the generation volume is irrelevant. O-34 is the better use of
+the same effort.
+
+
+### O-34 - The quantitative half can be templated from `financial_facts`, not generated
+
+Entity overlap is a discovery mechanism: it is how you find that two passages are related
+when you do not know what is in your corpus. We are not in that position for anything
+numeric. `financial_facts`, `v_ratios`, `filings`, the 24 metrics and the fiscal calendar
+already assert which company reported which figure for which period, so a comparison
+question can be emitted from the structure top-down rather than discovered from text:
+
+> Which grew faster between FY2022 and FY2024, {A}'s {metric} or {B}'s?
+
+filled from the tables. The answer is **computed, not model-written**, so it is verified by
+construction - the one thing D-55 says the RAGAS set cannot supply. And it populates exactly
+the six columns that came out blank in the RAGAS mapping: `expected_route`,
+`expected_metric`, `expected_computation`, `expected_value`, `test`, `pack`.
+
+**This bears on O-18.** The 73 pre-filled `expected_value` rows in the workbook already are
+this pattern, done by hand. If a meaningful share of O-18's 110 unlabelled questions are
+metric comparisons, templating turns a labelling problem into a code problem for that
+subset. Not all of them - a question whose answer is a quote from Item 1A has no table
+behind it and stays hand-made. D-43 already counted this: of O-18's 110, only 51 need a
+`gold_quote`, and the split there is the right starting point for deciding which rows a
+template can reach.
+
+**Scope, and what it does not claim.** Templated questions are only as varied as the
+templates, so they test the quant path thoroughly and the router's robustness to phrasing
+barely at all - the opposite failure from the synthetic set, which varies phrasing and
+targets nothing. The two are complementary and neither replaces hand-written questions for
+the qualitative half. Nothing is built yet; this records where the next effort is better
+spent than on I-52's 45 pair-runs.
