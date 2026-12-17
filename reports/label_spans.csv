@@ -1,0 +1,177 @@
+question_id,quote_index,status,quote,accession_number,section,file,char_start,char_end,gold_chunk_ids,n_gold_chunks,n_filings_matched
+L1,0,found,We have long manufacturing lead times and build finished products and maintain i,0001045810-25-000023,risk_factors,000104581025000023_risk_factors.txt,9830.0,10538.0,000104581025000023_risk_factors_0004,1.0,1.0
+L1,1,found,We continue to increase our supply and capacity purchases with existing and new ,0001045810-25-000023,risk_factors,000104581025000023_risk_factors.txt,14800.0,15678.0,000104581025000023_risk_factors_0007,1.0,1.0
+L2,0,found,Consolidated Gross Margin : Our consolidated gross margin has been adversely imp,0000723125-23-000054,mda,000072312523000054_mda.txt,8811.0,9291.0,000072312523000054_mda_0004,1.0,1.0
+L2,1,found,Inventory NRV write-downs: Our consolidated gross margin was impacted by charges,0000723125-23-000054,mda,000072312523000054_mda.txt,9293.0,9953.0,000072312523000054_mda_0004,1.0,1.0
+L3,0,found,"Our Oracle Cloud strategy, including our Oracle Cloud Software-as-a-Service and ",0001564590-22-023675,risk_factors,000156459022023675_risk_factors.txt,3739.0,4715.0,000156459022023675_risk_factors_0001,1.0,1.0
+L3,1,found,If we are unable to secure data center capacity at affordable rates or do not ac,0001193125-26-277521,risk_factors,000119312526277521_risk_factors.txt,16543.0,17447.0,000119312526277521_risk_factors_0007,1.0,1.0
+L4,0,found,We have designed and built our own data centers and key portions of our technica,0001628280-26-003942,risk_factors,000162828026003942_risk_factors.txt,76507.0,77294.0,000162828026003942_risk_factors_0039,1.0,1.0
+L4,1,found,"Further, we face significant competition from other companies that are developin",0001326801-25-000017,risk_factors,000132680125000017_risk_factors.txt,35016.0,36017.0,000132680125000017_risk_factors_0016,1.0,1.0
+L4,2,found,"We have made significant investments in AI initiatives, including investments in",0001628280-26-003942,risk_factors,000162828026003942_risk_factors.txt,70377.0,71441.0,000162828026003942_risk_factors_0035,1.0,1.0
+L5,0,found,"Our competitive position has been harmed by export controls, and our competitive",0001045810-26-000021,risk_factors,000104581026000021_risk_factors.txt,83264.0,84655.0,000104581026000021_risk_factors_0038,1.0,1.0
+L5,1,found,"Our competitive position has been harmed, and our competitive position and futur",0001045810-24-000029,risk_factors,000104581024000029_risk_factors.txt,78898.0,79088.0,000104581024000029_risk_factors_0039,1.0,1.0
+L5,2,found,Given the increasing strategic importance of AI and rising geopolitical tensions,0001045810-24-000029,risk_factors,000104581024000029_risk_factors.txt,80021.0,80641.0,000104581024000029_risk_factors_0040,1.0,1.0
+L5,3,found,Increasing use of economic sanctions and export controls has impacted and may in,0001045810-25-000023,risk_factors,000104581025000023_risk_factors.txt,72395.0,74078.0,000104581025000023_risk_factors_0035,1.0,1.0
+L5,4,found,The export controls applicable to China are complex and address a variety of par,0001045810-26-000021,risk_factors,000104581026000021_risk_factors.txt,80932.0,81943.0,000104581026000021_risk_factors_0037,1.0,1.0
+L6,0,found,"Acquisitions, joint ventures, and strategic alliances could have an adverse effe",0000950170-25-100235,risk_factors,000095017025100235_risk_factors.txt,11419.0,12341.0,000095017025100235_risk_factors_0005,1.0,1.0
+L6,1,found,"Issues in the development, deployment, and use of AI may result in reputational ",0000950170-25-100235,risk_factors,000095017025100235_risk_factors.txt,34037.0,34741.0,000095017025100235_risk_factors_0016,1.0,1.0
+L7,0,found,"In 2024, we delivered strong annual revenue growth with net revenue increasing 1",0000002488-25-000012,mda,000000248825000012_mda.txt,1242.0,2244.0,000000248825000012_mda_0000,1.0,1.0
+L7,1,found,"During the year, we successfully launched multiple leadership products and made ",0000002488-25-000012,mda,000000248825000012_mda.txt,2245.0,2994.0,000000248825000012_mda_0001,1.0,1.0
+L8,0,found,"Competition continues to intensify, including with the development of new busine",0001018724-26-000004,risk_factors,000101872426000004_risk_factors.txt,2502.0,3546.0,000101872426000004_risk_factors_0001,1.0,1.0
+L8,1,found,"As international physical, e-commerce, and omnichannel retail, cloud services, a",0001018724-22-000005,risk_factors,000101872422000005_risk_factors.txt,6866.0,7359.0,000101872422000005_risk_factors_0002; 000101872422000005_risk_factors_0003,2.0,5.0
+L8,1,found,"As international physical, e-commerce, and omnichannel retail, cloud services, a",0001018724-23-000004,risk_factors,000101872423000004_risk_factors.txt,7059.0,7552.0,000101872423000004_risk_factors_0002; 000101872423000004_risk_factors_0003,2.0,5.0
+L8,1,found,"As international physical, e-commerce, and omnichannel retail, cloud services, a",0001018724-24-000008,risk_factors,000101872424000008_risk_factors.txt,7246.0,7739.0,000101872424000008_risk_factors_0002; 000101872424000008_risk_factors_0003,2.0,5.0
+L8,1,found,"As international physical, e-commerce, and omnichannel retail, cloud services, a",0001018724-25-000004,risk_factors,000101872425000004_risk_factors.txt,7311.0,7804.0,000101872425000004_risk_factors_0002; 000101872425000004_risk_factors_0003,2.0,5.0
+L8,1,found,"As international physical, e-commerce, and omnichannel retail, cloud services, a",0001018724-26-000004,risk_factors,000101872426000004_risk_factors.txt,7885.0,8378.0,000101872426000004_risk_factors_0003,1.0,5.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001193125-21-060650,risk_factors,000119312521060650_risk_factors.txt,186661.0,187200.0,000119312521060650_risk_factors_0078,1.0,6.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001193125-22-050913,risk_factors,000119312522050913_risk_factors.txt,192990.0,193505.0,000119312522050913_risk_factors_0086,1.0,6.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001321655-23-000011,risk_factors,000132165523000011_risk_factors.txt,199049.0,199564.0,000132165523000011_risk_factors_0095,1.0,6.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001321655-24-000022,risk_factors,000132165524000022_risk_factors.txt,205870.0,206385.0,000132165524000022_risk_factors_0100,1.0,6.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,209572.0,210087.0,000132165525000022_risk_factors_0100,1.0,6.0
+L9,0,found,Sales to such government agencies are subject to a number of challenges and risk,0001321655-26-000011,risk_factors,000132165526000011_risk_factors.txt,213743.0,214258.0,000132165526000011_risk_factors_0103,1.0,6.0
+L9,1,found,"Moreover, as we continue to target selling our platforms and services to larger ",0001321655-23-000011,risk_factors,000132165523000011_risk_factors.txt,59243.0,60218.0,000132165523000011_risk_factors_0028,1.0,4.0
+L9,1,found,"Moreover, as we continue to target selling our platforms and services to larger ",0001321655-24-000022,risk_factors,000132165524000022_risk_factors.txt,62161.0,63136.0,000132165524000022_risk_factors_0030,1.0,4.0
+L9,1,found,"Moreover, as we continue to target selling our platforms and services to larger ",0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,64022.0,64997.0,000132165525000022_risk_factors_0031,1.0,4.0
+L9,1,found,"Moreover, as we continue to target selling our platforms and services to larger ",0001321655-26-000011,risk_factors,000132165526000011_risk_factors.txt,62342.0,63317.0,000132165526000011_risk_factors_0031,1.0,4.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001193125-21-060650,risk_factors,000119312521060650_risk_factors.txt,185984.0,186660.0,000119312521060650_risk_factors_0078,1.0,6.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001193125-22-050913,risk_factors,000119312522050913_risk_factors.txt,192313.0,192989.0,000119312522050913_risk_factors_0086,1.0,6.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001321655-23-000011,risk_factors,000132165523000011_risk_factors.txt,198372.0,199048.0,000132165523000011_risk_factors_0095,1.0,6.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001321655-24-000022,risk_factors,000132165524000022_risk_factors.txt,205193.0,205869.0,000132165524000022_risk_factors_0100,1.0,6.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,208895.0,209571.0,000132165525000022_risk_factors_0099; 000132165525000022_risk_factors_0100,2.0,6.0
+L9,2,found,"We derive a significant portion of our revenue from contracts with federal, stat",0001321655-26-000011,risk_factors,000132165526000011_risk_factors.txt,213066.0,213742.0,000132165526000011_risk_factors_0102; 000132165526000011_risk_factors_0103,2.0,6.0
+L9,3,found,"Accordingly, our business, financial condition, results of operations, and growt",0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,210088.0,212755.0,000132165525000022_risk_factors_0100; 000132165525000022_risk_factors_0101,2.0,1.0
+L10,0,found,"We have historically depended on a small number of end customers, OEMs, their re",0001730168-25-000121,risk_factors,000173016825000121_risk_factors.txt,17036.0,17928.0,000173016825000121_risk_factors_0007,1.0,1.0
+L10,1,found,Our dependence on channel partners has increased following the acquisition of VM,0001730168-25-000121,risk_factors,000173016825000121_risk_factors.txt,45121.0,45520.0,000173016825000121_risk_factors_0020; 000173016825000121_risk_factors_0021,2.0,1.0
+L10,2,found,The majority of our sales come from a small number of customers and a reduction ,0001649338-16-000151,risk_factors,000164933816000151_risk_factors.txt,3654.0,5419.0,000164933816000151_risk_factors_0001; 000164933816000151_risk_factors_0002,2.0,1.0
+L11,0,found,"Our quarterly hardware revenues are difficult to predict. Our hardware revenues,",0001193125-26-277521,mda,000119312526277521_mda.txt,12781.0,14221.0,000119312526277521_mda_0005,1.0,1.0
+L11,1,found,Total revenues increased by $10.0 billion in reported currency in fiscal 2026 re,0001193125-26-277521,mda,000119312526277521_mda.txt,26561.0,27432.0,000119312526277521_mda_0011,1.0,1.0
+L11,2,found,Providing choice and flexibility to our customers as to when and how they deploy,0001193125-26-277521,mda,000119312526277521_mda.txt,5755.0,6612.0,000119312526277521_mda_0002,1.0,1.0
+L12,0,found,We experience cyber attacks and other attempts to gain unauthorized access to ou,0001652044-25-000014,risk_factors,000165204425000014_risk_factors.txt,34323.0,35478.0,000165204425000014_risk_factors_0014,1.0,1.0
+L12,1,found,"We may experience security and privacy issues, whether due to employee or inside",0001652044-26-000018,risk_factors,000165204426000018_risk_factors.txt,41351.0,42509.0,000165204426000018_risk_factors_0018,1.0,1.0
+L13,0,found,"Downturns or ongoing adverse conditions in regional or worldwide economies, due ",0000723125-25-000028,risk_factors,000072312525000028_risk_factors.txt,42008.0,42971.0,000072312525000028_risk_factors_0019,1.0,1.0
+L13,1,found,We and our competitors generally seek to increase supply to address growing mark,0000723125-24-000027,risk_factors,000072312524000027_risk_factors.txt,15252.0,16598.0,000072312524000027_risk_factors_0006,1.0,1.0
+L14,0,found,We have been subject to other significant legislative and regulatory development,0001326801-22-000018,risk_factors,000132680122000018_risk_factors.txt,120482.0,121474.0,000132680122000018_risk_factors_0060,1.0,1.0
+L14,1,found,"there is decreased engagement with our products, decreased efficiency of our adv",0001628280-26-003942,risk_factors,000162828026003942_risk_factors.txt,8919.0,9370.0,000162828026003942_risk_factors_0004,1.0,1.0
+L14,2,found,Proposed or new legislation and regulations could also significantly affect our ,0001326801-20-000013,risk_factors,000132680120000013_risk_factors.txt,56985.0,58223.0,000132680120000013_risk_factors_0028,1.0,1.0
+L14,3,found,"Judicial and regulatory guidance, decisions, or enforcement actions, or new legi",0001326801-24-000012,risk_factors,000132680124000012_risk_factors.txt,21566.0,22389.0,000132680124000012_risk_factors_0009,1.0,1.0
+L15,0,found,"Our operations could be harmed and our costs could increase if manufacturing, lo",0001045810-22-000036,risk_factors,000104581022000036_risk_factors.txt,35342.0,36338.0,000104581022000036_risk_factors_0016,1.0,1.0
+L15,1,found,We do not manufacture the silicon wafers used for our GPUs and Tegra processors ,0001045810-20-000010,risk_factors,000104581020000010_risk_factors.txt,7901.0,9938.0,000104581020000010_risk_factors_0003,1.0,1.0
+L16,0,found,Gross margin increased $22.9 billion or 13% with growth across each of our segme,0000950170-25-100235,mda,000095017025100235_mda.txt,13816.0,13900.0,000095017025100235_mda_0005,1.0,1.0
+L16,1,found,Microsoft Cloud gross margin percentage decreased to 69% driven by the impact of,0000950170-25-100235,mda,000095017025100235_mda.txt,14021.0,14177.0,000095017025100235_mda_0005,1.0,1.0
+L16,2,found,"Gross margin percentage decreased slightly driven by Intelligent Cloud, offset i",0000950170-25-100235,mda,000095017025100235_mda.txt,13903.0,14017.0,000095017025100235_mda_0005,1.0,1.0
+L17,0,found,"If competitors introduce competitive new products into the market before us, dem",0000002488-24-000012,risk_factors,000000248824000012_risk_factors.txt,20360.0,21159.0,000000248824000012_risk_factors_0009,1.0,1.0
+L17,1,found,We expect that competition will continue to be intense due to rapid technologica,0000002488-22-000016,risk_factors,000000248822000016_risk_factors.txt,20507.0,22195.0,000000248822000016_risk_factors_0009,1.0,1.0
+L17,2,found,Our competitors may use their market position and financial resources to market ,0000002488-26-000018,risk_factors,000000248826000018_risk_factors.txt,7869.0,9055.0,000000248826000018_risk_factors_0003,1.0,1.0
+L17,3,found,"In addition, strategic partnerships, acquisitions and business collaborations by",0000002488-26-000018,risk_factors,000000248826000018_risk_factors.txt,9056.0,9612.0,000000248826000018_risk_factors_0003; 000000248826000018_risk_factors_0004,2.0,1.0
+L18,0,found,"The increase in AWS operating income in 2025, compared to the prior year, is pri",0001018724-26-000004,mda,000101872426000004_mda.txt,37198.0,37546.0,000101872426000004_mda_0016,1.0,1.0
+L18,1,found,Operating income was $68.6 billion and $80.0 billion for 2024 and 2025. Operatin,0001018724-26-000004,mda,000101872426000004_mda.txt,35774.0,36279.0,000101872426000004_mda_0016,1.0,1.0
+L19,0,found,"Sales and marketing expenses increased by $169.1 million, or 19%, for the year e",0001321655-26-000011,mda,000132165526000011_mda.txt,37748.0,38086.0,000132165526000011_mda_0016,1.0,1.0
+L19,1,found,"General and administrative expenses increased by $64.2 million, or 11%, for the ",0001321655-26-000011,mda,000132165526000011_mda.txt,38822.0,39129.0,000132165526000011_mda_0017,1.0,1.0
+L20,0,found,"Acquisitions, joint ventures and strategic alliances present many risks and we m",0001193125-26-277521,risk_factors,000119312526277521_risk_factors.txt,41313.0,44276.0,000119312526277521_risk_factors_0018; 000119312526277521_risk_factors_0019,2.0,1.0
+L20,1,found,Our products operate in conjunction with and are dependent on a wide variety of ,0001564590-21-033616,risk_factors,000156459021033616_risk_factors.txt,35067.0,35775.0,000156459021033616_risk_factors_0016,1.0,4.0
+L20,1,found,Our products operate in conjunction with and are dependent on a wide variety of ,0001564590-22-023675,risk_factors,000156459022023675_risk_factors.txt,36536.0,37244.0,000156459022023675_risk_factors_0016,1.0,4.0
+L20,1,found,Our products operate in conjunction with and are dependent on a wide variety of ,0000950170-23-028914,risk_factors,000095017023028914_risk_factors.txt,33636.0,34344.0,000095017023028914_risk_factors_0014,1.0,4.0
+L20,1,found,Our products operate in conjunction with and are dependent on a wide variety of ,0000950170-24-075605,risk_factors,000095017024075605_risk_factors.txt,33984.0,34692.0,000095017024075605_risk_factors_0015,1.0,4.0
+L21,0,found,We generated more than 70% of total revenues from online advertising in 2025. Ma,0001652044-26-000018,risk_factors,000165204426000018_risk_factors.txt,673.0,2595.0,000165204426000018_risk_factors_0000,1.0,1.0
+L22,0,found,"lthough we expect significant benefits to result from the VMware Merger, if we d",0001730168-24-000139,risk_factors,000173016824000139_risk_factors.txt,14645.0,15473.0,000173016824000139_risk_factors_0006,1.0,1.0
+L22,1,found,"On November 22, 2023, we completed the acquisition of VMware in a cash-and-stock",0001730168-23-000096,mda,000173016823000096_mda.txt,4782.0,5776.0,000173016823000096_mda_0002,1.0,1.0
+L22,2,found,"Gross margin was $24,690 million, or 69% of net revenue, for fiscal year 2023, c",0001730168-23-000096,mda,000173016823000096_mda.txt,30979.0,31569.0,000173016823000096_mda_0014,1.0,1.0
+L23,0,found,We may be unable to obtain sufficient future incentives to continue to fund a po,0000723125-25-000028,risk_factors,000072312525000028_risk_factors.txt,31705.0,33008.0,000072312525000028_risk_factors_0014,1.0,1.0
+L23,1,found,"To support expected memory demand in the second half of the decade, we will need",0000723125-23-000054,mda,000072312523000054_mda.txt,21818.0,23035.0,000072312523000054_mda_0010,1.0,1.0
+L23,2,found,We have signed a non-binding preliminary memorandum of terms with the U.S. Depar,0000723125-24-000027,mda,000072312524000027_mda.txt,19918.0,20647.0,000072312524000027_mda_0009,1.0,1.0
+L24,0,found,"If we inaccurately estimate demand, or our customers change orders, as we have e",0001045810-25-000023,risk_factors,000104581025000023_risk_factors.txt,10539.0,11649.0,000104581025000023_risk_factors_0005,1.0,2.0
+L24,0,found,"If we inaccurately estimate demand, or our customers change orders, as we have e",0001045810-26-000021,risk_factors,000104581026000021_risk_factors.txt,11284.0,12394.0,000104581026000021_risk_factors_0004,1.0,2.0
+L24,1,found,Product transitions are complex and we often ship both new and prior architectur,0001045810-25-000023,risk_factors,000104581025000023_risk_factors.txt,15679.0,16601.0,000104581025000023_risk_factors_0008,1.0,2.0
+L24,1,found,Product transitions are complex and we often ship both new and prior architectur,0001045810-26-000021,risk_factors,000104581026000021_risk_factors.txt,17857.0,18779.0,000104581026000021_risk_factors_0008,1.0,2.0
+L24,2,found,We continue to increase our supply and capacity purchases with existing and new ,0001045810-26-000021,risk_factors,000104581026000021_risk_factors.txt,16451.0,17416.0,000104581026000021_risk_factors_0007,1.0,1.0
+L25,0,found,"Our principal sources of liquidity are our cash, cash equivalents, marketable se",0001628280-26-003942,mda,000162828026003942_mda.txt,49870.0,51243.0,000162828026003942_mda_0022,1.0,1.0
+L26,0,found,"AI: Legislative and regulatory action is evolving with respect to AI, which coul",0001193125-26-323660,risk_factors,000119312526323660_risk_factors.txt,56202.0,56883.0,000119312526323660_risk_factors_0026,1.0,1.0
+L26,1,found,We are providing access to AI across our offerings and enabling customers and pa,0001193125-26-323660,risk_factors,000119312526323660_risk_factors.txt,40854.0,43168.0,000119312526323660_risk_factors_0019,1.0,1.0
+L27,0,found,"The North America operating loss in 2022, as compared to the operating income in",0001018724-23-000004,mda,000101872423000004_mda.txt,27408.0,27977.0,000101872423000004_mda_0011,1.0,1.0
+L27,1,found,"The increase in International operating loss in absolute dollars in 2022, compar",0001018724-23-000004,mda,000101872423000004_mda.txt,27978.0,28561.0,000101872423000004_mda_0011,1.0,1.0
+L27,2,found,"Other income (expense), net was $14.6 billion and $(16.8) billion during 2021 an",0001018724-23-000004,mda,000101872423000004_mda.txt,39114.0,39553.0,000101872423000004_mda_0016,1.0,1.0
+L28,0,found,We also depend on a limited number of suppliers to provide the majority of certa,0000002488-17-000043,risk_factors,000000248817000043_risk_factors.txt,60578.0,61417.0,000000248817000043_risk_factors_0027,1.0,3.0
+L28,0,found,We also depend on a limited number of suppliers to provide the majority of certa,0000002488-18-000042,risk_factors,000000248818000042_risk_factors.txt,62259.0,63097.0,000000248818000042_risk_factors_0028,1.0,3.0
+L28,0,found,We also depend on a limited number of suppliers to provide the majority of certa,0000002488-19-000011,risk_factors,000000248819000011_risk_factors.txt,67288.0,68126.0,000000248819000011_risk_factors_0032,1.0,3.0
+L28,1,found,We are a party to a wafer supply agreement (WSA) with GF that governs the terms ,0000002488-23-000047,risk_factors,000000248823000047_risk_factors.txt,35446.0,36966.0,000000248823000047_risk_factors_0016,1.0,1.0
+L28,2,found,We have long-term purchase commitments and prepayment arrangements with some of ,0000002488-22-000016,risk_factors,000000248822000016_risk_factors.txt,38816.0,39604.0,000000248822000016_risk_factors_0017,1.0,1.0
+L29,0,found,"he markets for our platforms are very competitive, and we expect such competitio",0001321655-24-000022,risk_factors,000132165524000022_risk_factors.txt,66056.0,67160.0,000132165524000022_risk_factors_0032,1.0,3.0
+L29,0,found,"he markets for our platforms are very competitive, and we expect such competitio",0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,67940.0,69021.0,000132165525000022_risk_factors_0033,1.0,3.0
+L29,0,found,"he markets for our platforms are very competitive, and we expect such competitio",0001321655-26-000011,risk_factors,000132165526000011_risk_factors.txt,66243.0,67324.0,000132165526000011_risk_factors_0033,1.0,3.0
+L29,1,found,Some of our competitors have made or could make acquisitions of businesses that ,0001321655-24-000022,risk_factors,000132165524000022_risk_factors.txt,70038.0,70942.0,000132165524000022_risk_factors_0034,1.0,3.0
+L29,1,found,Some of our competitors have made or could make acquisitions of businesses that ,0001321655-25-000022,risk_factors,000132165525000022_risk_factors.txt,71899.0,72826.0,000132165525000022_risk_factors_0035,1.0,3.0
+L29,1,found,Some of our competitors have made or could make acquisitions of businesses that ,0001321655-26-000011,risk_factors,000132165526000011_risk_factors.txt,70202.0,71129.0,000132165526000011_risk_factors_0034; 000132165526000011_risk_factors_0035,2.0,3.0
+L30,0,found,Supply chain shortages have in some instances resulted in increases to the costs,0001193125-26-277521,risk_factors,000119312526277521_risk_factors.txt,24881.0,26346.0,000119312526277521_risk_factors_0011,1.0,1.0
+L30,1,found,"In addition, we depend on third parties to develop and deliver certain data cent",0001193125-26-277521,risk_factors,000119312526277521_risk_factors.txt,20519.0,22287.0,000119312526277521_risk_factors_0009,1.0,1.0
+L30,2,found,"If we underestimate customer demand or our data center capacity needs, we may fa",0000950170-25-087926,risk_factors,000095017025087926_risk_factors.txt,8936.0,9891.0,000095017025087926_risk_factors_0004,1.0,1.0
+L31,0,no quote needed,company out of scope,,,,,,,,
+L32,0,no quote needed,company out of scope,,,,,,,,
+L33,0,no quote needed,company out of scope,,,,,,,,
+L34,0,no quote needed,year out of scope,,,,,,,,
+L35,0,no quote needed,Wrong Filing Type,,,,,,,,
+L36,0,no quote needed,Forecast Not Provided,,,,,,,,
+L37,0,no quote needed,company out of scope,,,,,,,,
+L38,0,no quote needed,Third Party Commentary,,,,,,,,
+L39,0,no quote needed,Wrong Filing Type,,,,,,,,
+L40,0,no quote needed,Metric out of Scope,,,,,,,,
+H1,0,found,Revenue growth in fiscal year 2025 was driven by data center compute and network,0001045810-25-000023,mda,000104581025000023_mda.txt,1435.0,1765.0,000104581025000023_mda_0000,1.0,1.0
+H1,1,found,"Revenue for fiscal year 2025 was $130.5 billion, up 114% from a year ago.",0001045810-25-000023,mda,000104581025000023_mda.txt,12808.0,12881.0,000104581025000023_mda_0005,1.0,1.0
+H1,2,found,Data Center revenue for fiscal year 2025 was up 142% from a year ago. The strong,0001045810-25-000023,mda,000104581025000023_mda.txt,12882.0,13260.0,000104581025000023_mda_0005,1.0,1.0
+H1,3,found,Professional Visualization revenue for fiscal year 2025 was up 21% from a year a,0001045810-25-000023,mda,000104581025000023_mda.txt,13375.0,13596.0,000104581025000023_mda_0005,1.0,1.0
+H2,0,found,Capital Expenditures : Cash used for capital expenditures increased from $21.2 b,0001193125-26-277521,mda,000119312526277521_mda.txt,63200.0,63661.0,000119312526277521_mda_0025; 000119312526277521_mda_0026,2.0,1.0
+H3,0,found,Our consolidated gross margin percentage declined to 39% in the fourth quarter o,0000723125-22-000048,mda,000072312522000048_mda.txt,3696.0,4313.0,000072312522000048_mda_0001,1.0,1.0
+H3,1,found,Consolidated Gross Margin : Our consolidated gross margin has been adversely imp,0000723125-23-000054,mda,000072312523000054_mda.txt,8811.0,9291.0,000072312523000054_mda_0004,1.0,1.0
+H4,0,found,"As part of our cash management strategy, we concentrate cash deposits with large",0001628280-26-003942,mda,000162828026003942_mda.txt,50243.0,51243.0,000162828026003942_mda_0022,1.0,1.0
+H4,1,found,Cash used in investing activities during 2025 mostly consisted of $69.69 billion,0001628280-26-003942,mda,000162828026003942_mda.txt,52204.0,52720.0,000162828026003942_mda_0023,1.0,1.0
+H5,0,found,"In 2024, we delivered strong annual revenue growth with net revenue increasing 1",0000002488-25-000012,mda,000000248825000012_mda.txt,1242.0,1620.0,000000248825000012_mda_0000,1.0,1.0
+H6,0,found,"We will continue to invest in sales, marketing, product support infrastructure, ",0000950170-25-100235,mda,000095017025100235_mda.txt,35625.0,36537.0,000095017025100235_mda_0014,1.0,1.0
+H8,0,found,"The North America operating loss in 2022, as compared to the operating income in",0001018724-23-000004,mda,000101872423000004_mda.txt,27408.0,27977.0,000101872423000004_mda_0011,1.0,1.0
+H8,1,found,"The increase in International operating loss in absolute dollars in 2022, compar",0001018724-23-000004,mda,000101872423000004_mda.txt,27978.0,28561.0,000101872423000004_mda_0011,1.0,1.0
+H8,2,found,"The increase in AWS operating income in absolute dollars in 2022, compared to th",0001018724-23-000004,mda,000101872423000004_mda.txt,28562.0,29174.0,000101872423000004_mda_0011,1.0,1.0
+X1,0,found,Consolidated Gross Margin : Our consolidated gross margin has been impacted by t,0000723125-24-000027,mda,000072312524000027_mda.txt,6628.0,7294.0,000072312524000027_mda_0003,1.0,1.0
+X2,0,found,The net effect on our gross margin from inventory provisions and sales of items ,0001045810-24-000029,mda,000104581024000029_mda.txt,17331.0,18215.0,000104581024000029_mda_0007,1.0,1.0
+X2,1,found,"Our primary sources of liquidity are our cash, cash equivalents, and marketable ",0001045810-24-000029,mda,000104581024000029_mda.txt,34890.0,35556.0,000104581024000029_mda_0015,1.0,1.0
+X3,0,found,Capital Expenditures : Cash used for capital expenditures increased from $21.2 b,0001193125-26-277521,mda,000119312526277521_mda.txt,63200.0,63661.0,000119312526277521_mda_0025; 000119312526277521_mda_0026,2.0,1.0
+X3,1,found,Cash flows from operating activities:   Our largest source of operating cash flo,0001193125-26-277521,mda,000119312526277521_mda.txt,52557.0,53095.0,000119312526277521_mda_0021,1.0,1.0
+H14,0,found,Revenue growth in fiscal year 2025 was driven by data center compute and network,0001045810-25-000023,mda,000104581025000023_mda.txt,1435.0,1765.0,000104581025000023_mda_0000,1.0,1.0
+H14,1,found,"Revenue for fiscal year 2025 was $130.5 billion, up 114% from a year ago.",0001045810-25-000023,mda,000104581025000023_mda.txt,12808.0,12881.0,000104581025000023_mda_0005,1.0,1.0
+H14,2,found,Data Center revenue for fiscal year 2025 was up 142% from a year ago. The strong,0001045810-25-000023,mda,000104581025000023_mda.txt,12882.0,13260.0,000104581025000023_mda_0005,1.0,1.0
+H14,3,found,Professional Visualization revenue for fiscal year 2025 was up 21% from a year a,0001045810-25-000023,mda,000104581025000023_mda.txt,13375.0,13596.0,000104581025000023_mda_0005,1.0,1.0
+H18,0,found,"In 2024, we delivered strong annual revenue growth with net revenue increasing 1",0000002488-25-000012,mda,000000248825000012_mda.txt,1242.0,2244.0,000000248825000012_mda_0000,1.0,1.0
+H22,0,found,Consolidated Gross Margin : Our consolidated gross margin has been adversely imp,0000723125-23-000054,mda,000072312523000054_mda.txt,8811.0,9291.0,000072312523000054_mda_0004,1.0,1.0
+H22,1,found,Inventory NRV write-downs: Our consolidated gross margin was impacted by charges,0000723125-23-000054,mda,000072312523000054_mda.txt,9293.0,9953.0,000072312523000054_mda_0004,1.0,1.0
+H26,0,found,"Our principal sources of liquidity are our cash, cash equivalents, marketable se",0001326801-25-000017,mda,000132680125000017_mda.txt,51522.0,52776.0,000132680125000017_mda_0022,1.0,1.0
+H26,1,found,Cash used in financing activities during 2024 mostly consisted of $30.13 billion,0001326801-25-000017,mda,000132680125000017_mda.txt,54335.0,55064.0,000132680125000017_mda_0023,1.0,1.0
+H30,0,found,"Operating income increased $10.1 billion or 17%.
+Cost of revenue increased $2.8 ",0000950170-25-100235,mda,000095017025100235_mda.txt,16580.0,17128.0,000095017025100235_mda_0006; 000095017025100235_mda_0007,2.0,1.0
+H30,1,found,"Operating income increased $6.8 billion or 18%.
+Cost of revenue increased $10.6 ",0000950170-25-100235,mda,000095017025100235_mda.txt,17731.0,18163.0,000095017025100235_mda_0007,1.0,1.0
+H30,2,found,"Operating income increased $2.2 billion or 18%.
+Cost of revenue increased $346 m",0000950170-25-100235,mda,000095017025100235_mda.txt,18969.0,19397.0,000095017025100235_mda_0007; 000095017025100235_mda_0008,2.0,1.0
+H34,0,found,"in our technical infrastructure, including servers, network equipment, and data ",0001652044-25-000014,mda,000165204425000014_mda.txt,6462.0,6955.0,000165204425000014_mda_0002,1.0,1.0
+H34,1,found,"R&D expenses increased $3.9 billion from 2023 to 2024, primarily driven by incre",0001652044-25-000014,mda,000165204425000014_mda.txt,31629.0,32299.0,000165204425000014_mda_0013,1.0,1.0
+H38,0,found,"Cash and cash equivalents primarily consist of deposits held at major banks, mon",0001193125-26-277521,mda,000119312526277521_mda.txt,50623.0,51026.0,000119312526277521_mda_0020; 000119312526277521_mda_0021,2.0,1.0
+H38,1,found,"was primarily due to proceeds from the issuance of senior notes, net of issuance",0001193125-26-277521,mda,000119312526277521_mda.txt,51051.0,52260.0,000119312526277521_mda_0021,1.0,1.0
+H38,2,found,"Working capital : The increase in working capital as of May 31, 2026 in comparis",0001193125-26-277521,mda,000119312526277521_mda.txt,49488.0,50571.0,000119312526277521_mda_0020,1.0,1.0
+H42,0,found,Net revenue from our semiconductor solutions segment increased due to strong pro,0001730168-24-000139,mda,000173016824000139_mda.txt,32378.0,32719.0,000173016824000139_mda_0014,1.0,1.0
+H42,1,found,Although we recognize revenue for the majority of our products when title and co,0001730168-24-000139,mda,000173016824000139_mda.txt,30885.0,31785.0,000173016824000139_mda_0014,1.0,1.0
+H51,0,no quote needed,Company Out of Scope,,,,,,,,
+H52,0,no quote needed,Year out of Scope,,,,,,,,
+H53,0,no quote needed,One company out of scope,,,,,,,,
+H54,0,no quote needed,Metric Absent for Company,,,,,,,,
+H55,0,no quote needed,Metric Out of Scope,,,,,,,,
+H56,0,no quote needed,Metric Out of Scope,,,,,,,,
+H57,0,no quote needed,Year out of Scope,,,,,,,,
+H58,0,no quote needed,Metric Out of Scope,,,,,,,,
+H59,0,no quote needed,Segment Level Data not available,,,,,,,,
+H60,0,no quote needed,Company Out of Scope,,,,,,,,
+H61,0,no quote needed,Metric Out of Scope,,,,,,,,
+H62,0,no quote needed,Metric Out of Scope,,,,,,,,
+H63,0,no quote needed,Metric Out of Scope,,,,,,,,
+H64,0,no quote needed,One company out of scope,,,,,,,,
+H65,0,no quote needed,Segment Level Data not available,,,,,,,,
+H66,0,no quote needed,Metric Out of Scope,,,,,,,,
+H67,0,no quote needed,Metric Out of Scope,,,,,,,,
+H68,0,no quote needed,Company Out of Scope,,,,,,,,
+H69,0,no quote needed,Metric Out of Scope,,,,,,,,
+H70,0,no quote needed,Year out of Scope,,,,,,,,

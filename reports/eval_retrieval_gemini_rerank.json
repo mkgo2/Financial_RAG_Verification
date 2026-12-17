@@ -1,0 +1,58 @@
+{
+  "config": {
+    "backend": "gemini",
+    "model": "none (retrieval only)",
+    "router_only": false,
+    "retrieval_only": true,
+    "embedder": "gemini-embedding-001",
+    "collection": "filings_10k_gemini_gemini-embedding-001",
+    "embed_dims": 1536,
+    "reranker": "BAAI/bge-reranker-base",
+    "top_k": 6,
+    "retrieve_k": 30,
+    "max_per_filing": 0,
+    "route_guard": true,
+    "questions": 33
+  },
+  "by_group": {
+    "hybrid": {
+      "n": 18,
+      "route_accuracy": null
+    },
+    "qualitative": {
+      "n": 15,
+      "route_accuracy": null
+    }
+  },
+  "parameters": {},
+  "retrieval": {
+    "n_scored": 33,
+    "recall@1": 1.0,
+    "recall@3": 1.0,
+    "recall@6": 1.0,
+    "precision@6": 1.0,
+    "mrr": 1.0,
+    "gold_rank": 1.0,
+    "gold_in_shortlist": 1.0,
+    "wrong_company": 0
+  },
+  "chunks": {
+    "n_scored": 33,
+    "n_gold_chunks": 82,
+    "chunk_recall@1": 0.3636,
+    "chunk_recall@3": 0.6667,
+    "chunk_recall@6": 0.7879,
+    "chunk_precision@6": 0.1919,
+    "chunk_mrr": 0.5157,
+    "first_gold_chunk_rank": 2.1538,
+    "missed": [
+      "L1",
+      "L3",
+      "L4",
+      "L5",
+      "L9",
+      "L12",
+      "H18"
+    ]
+  }
+}
