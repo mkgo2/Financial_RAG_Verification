@@ -18,8 +18,6 @@ data/llm_cache.sqlite
 __pycache__/
 .ipynb_checkpoints/
 ~$*
-# label_helper check output - regenerated every run
-reports/label_spans.csv
 
 # The Colab data bundle: 182 MB of regenerable store, built by
 # scripts/make_data_bundle.py and uploaded to Drive by hand because Colab's
@@ -29,3 +27,43 @@ capstone-data.zip
 # Traces: large and regenerable (D-51). The exception D-51 names is the run a
 # report cites - add that one with `git add -f`, as O-29's trace was.
 reports/trace_*.jsonl
+
+# Claude Code local settings - machine-specific, holds local paths
+.claude/
+
+# Streamlit dashboard and the standalone demo - not part of the pipeline.
+app/
+
+# Report deliverables and the drafts behind them. The report is submitted
+# separately; the repo carries the code and the evidence, not the write-up.
+docs/Final_Report_Draft.docx
+docs/Final_Report_Draft.pdf
+docs/final_report_draft.md
+docs/report_v2_additions.md
+docs/dashboard_design.md
+docs/md2docx.py
+docs/figures/
+final_results/MokshGoel_MITA_Capstone.docx
+final_results/MokshGoel_MITA_Capstone.pdf
+final_results/references_check.xlsx
+final_results/referenced_papers/
+
+# Portfolio pages built from the results, and the HuggingFace Space built from them.
+docs/showcase/
+space/
+
+# Excel's own backups of the labelling workbook, made while labelling by hand.
+eval/evaluation_set.xlsx.bak
+eval/evaluation_set.xlsx.bak2
+eval/evaluation_set.xlsx.bak3
+eval/evaluation_set.xlsx.bak4
+
+# Empty file left by an interrupted run; the real database is data/capstone.db.
+data/filings.sqlite
+
+# Local security-audit output - names paths on this machine.
+SECURITY-AUDIT-*.md
+
+# Reading packs for hand-labelling, rebuilt by `label_helper pack`. Working
+# material: 51 files, and no report or note cites one.
+reports/label_packs/

@@ -20,8 +20,10 @@ What is pre-filled and what is yours:
   yours       gold_quote (paste the passage from data/sections/<file>), expected_filings,
               gold_answer, and a confirmation pass over every pre-filled label
 
-The quantitative sheet ports A1-A8, B1-B8 and C1-C8, C10, C11 from validation_questions_quant.md
-verbatim; everything else is drafted in the same style. **Drafted questions assume the
+The quantitative sheet ports A1-A8, B1-B8 and C1-C8, C10, C11 verbatim from the
+preliminary hand-checked draft that preceded this workbook; everything else is drafted in
+the same style. Each ported question keeps that draft's rationale as its `test` field, so
+the reason a question exists travels with the question. **Drafted questions assume the
 filing discusses the topic - confirm that while labelling, and reword where it does not.**
 """
 
@@ -76,7 +78,8 @@ Each row: (id, question, route, tickers, start, end, metric, computation, sectio
 Q = "quantitative"; L = "qualitative"; H = "hybrid"; U = "unsupported"
 
 # --- Sheet 1: quantitative (40 = 30 answerable + 10 unsupported) -----------------------
-# A1-A8, B1-B8, C1-C9 are ported verbatim from validation_questions_quant.md.
+# A1-A8, B1-B8, C1-C9 are ported verbatim from the preliminary quantitative draft;
+# their `test` field is that draft's rationale for the question, carried over unchanged.
 QUANT = [
     # A. simple lookup
     ("A1", "What was NVIDIA's total revenue in 2025?", Q, "NVDA", 2025, 2025, "revenue", "value", "any", "baseline lookup; ticker + metric + year all resolve"),
