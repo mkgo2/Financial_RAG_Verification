@@ -67,3 +67,7 @@ SECURITY-AUDIT-*.md
 # Reading packs for hand-labelling, rebuilt by `label_helper pack`. Working
 # material: 51 files, and no report or note cites one.
 reports/label_packs/
+
+# Git backup bundles - these contain the PRE-PURGE history, including files that were
+# deliberately removed from it. Never commit them.
+capstonegitbackup/
