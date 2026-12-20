@@ -3148,3 +3148,148 @@ barely at all - the opposite failure from the synthetic set, which varies phrasi
 targets nothing. The two are complementary and neither replaces hand-written questions for
 the qualitative half. Nothing is built yet; this records where the next effort is better
 spent than on I-52's 45 pair-runs.
+
+
+### D-56 - The marking rubric, written down before the second arm is marked
+
+A second arm (Claude) gets the same 125 questions and the same hand marking, so the two
+can be compared. The marks are the measuring instrument for everything downstream -
+including the judge's own accuracy - and they were made weeks apart by one person against
+a rule that existed only in that person's head. Written down after the fact the rule would
+be a rationalisation of the Gemini marks; written down before the Claude marks it is a
+rule. So it goes here first, derived from what the Gemini marks actually did rather than
+from what a rubric ought to say.
+
+**The three points.** `1` the answer is usable as it stands. `0.5` the answer is on the
+right company, period and filing, and what it does say is true, but the execution is
+incomplete. `0` the answer is not usable: the claim is unsupported, irrelevant, or wrong.
+
+**What `0.5` meant on the Gemini arm, by case.** All eight are one of three failures:
+
+- *the router returned one metric where the question needed two* (B16, B8). The metric it
+  did return was correct, so the half-answer is genuinely half. A ratio question answered
+  with the numerator is not a wrong answer, it is an unfinished one.
+- *the rows were right and the aggregation never happened* (B7, B18). "Average net margin
+  across all ten companies" came back as ten individual margins. Every figure in the reply
+  is correct; the one thing the question asked for is missing.
+- *the passage only partly supports the claim* (L4, L11, L18). Right filing, right section,
+  and the retrieved text carries part of the answer or a near neighbour of it - L18's
+  question asks for AWS operating margin and the MD&A states only operating income.
+
+**What separated `0` from `0.5` where both were "bad retrieval".** L4 and L11 scored `0.5`
+on bad retrieval; L25, H14 and H30 scored `0` on the same note. Degree is the distinction
+and it has to be stated or the rule is not reproducible: retrieval that still yields a
+true, partly-responsive statement is `0.5`; retrieval that yields a statement the corpus
+does not support, or that answers a different question, is `0`. The note records the cause,
+the mark records the usefulness, and they are not the same axis.
+
+**`0` also covers two cases that are not retrieval failures at all.** H57 is a hallucination
+through a guard that did not fire - an answer invented for a year outside the corpus, which
+is worse than silence and cannot be half-credited. X6 through X10 are the five structural
+questions - basis changes, restatements, non-comparable gross margins - and the system
+scored `0` on every one. That uniformity makes them the highest-signal rows in the set: any
+mark above `0` from the second arm is the single most interesting result available, and a
+second sweep of five `0`s is itself a finding about what retrieval over filings cannot do.
+
+**`Hallucination` is a separate axis, not a score.** C4 is `0.5` with the flag set: the
+answer is a real figure for fiscal 2026 asked of calendar 2026, so it is half-right and
+fabricated-in-framing at once. Collapsing the two columns would lose that. The flag counts
+assertions the corpus does not support; the score counts usefulness to the asker.
+
+**`Type` is the third axis and the judge is asked for it too.** The existing values are
+Correct, Wrong/Half/Not Given, No Computation, Wrong Year, Hallucination, and Structural.
+Asking the judge to emit the same taxonomy costs nothing on top of the verdict and yields
+agreement on the *category* of failure as well as its severity - a judge that scores a row
+`0` for the wrong reason is only visible if both are recorded.
+
+**Known limits of this rubric, so they are not discovered later.** It was derived from 17
+contested rows out of 125, which is a thin base for a general rule. The marks on the two
+arms are by the same person, so nothing here measures inter-rater agreement, and the
+intra-rater check (a blind re-mark of the contested Gemini rows) is the ceiling on any
+judge's achievable agreement rather than a validation of the rubric itself. And recognition
+is not controlled: the re-marked rows are the ones most likely to be remembered.
+
+### D-57 - Peer groups are membership, not a label
+
+`companies.peer_group` held one group per company, set by hand in `load_sql.py`:
+semiconductors (AMD, AVGO, MU, NVDA), software_platforms (GOOGL, META, MSFT, PLTR),
+cloud_infrastructure (AMZN, ORCL). Nothing read it. That was survivable while nothing
+read it, and wrong the moment the router did.
+
+**One label per company does not describe these companies.** Microsoft sells Azure and
+Office; Amazon sells AWS and parcels; Oracle sells databases and cloud. Forced to pick
+one, the old dict put MSFT and GOOGL in software only - so `cloud_infrastructure` meant
+AMZN and ORCL, and "the average gross margin of the cloud companies" would have been
+computed over two companies with no Azure and no GCP in it, while reading as though it
+covered the field. A wrong answer that states its own scope is recoverable; this one
+would not have stated it.
+
+**A membership table, not a code word.** The alternative considered was a composite code
+in the existing column - `S` semiconductors, `SP` software, `CSP` both - which collides
+on its own terms: the `S` in `CSP` is software and the bare `S` is semiconductors, so
+"who is in cloud?" becomes a `LIKE '%C%'` and the prompt needs a decoder. One row per
+(ticker, peer_group) answers membership in both directions with a `WHERE`, and
+`GROUP BY peer_group` builds the prompt line directly.
+
+    CREATE TABLE company_peer_groups (ticker, peer_group, primary_group)
+
+`primary_group` marks the one row whose label `companies.peer_group` repeats, so the
+old column and its `NOT NULL` survive and anything reading it keeps working. Validation
+asserts exactly one primary per company.
+
+**The memberships, and the two that are arguable.** semiconductors = AMD, AVGO, MU,
+NVDA. cloud_infrastructure = AMZN, GOOGL, MSFT, ORCL. software_platforms = AMZN, GOOGL,
+META, MSFT, ORCL, PLTR. AMZN is in software_platforms because it is an e-commerce
+platform, which also means a "cloud" comparison that includes it is dominated by a
+company whose revenue is mostly retail - the group names the business line, not the
+revenue mix, and no group here is weighted. AVGO is deliberately NOT in
+software_platforms: its software revenue only exists from FY2024 (VMware), membership
+here carries no year dimension, and putting it in would make AVGO a software peer for
+2016 as well.
+
+**Segments are not peer groups, and this does not add them.** `financial_facts` has no
+segment dimension - every row is company-level. So "how do the cloud companies' margins
+compare" is answerable and "how much of Microsoft's revenue is Azure" is not, by any
+grouping of the companies.
+
+**Not done here: a cross-company mean.** `computation: "average"` averages one ticker
+across years. Asked for "the cloud average" the pipeline now returns all four members'
+real figures with their citations, which is what stops the model inventing them, but the
+averaging across companies is still left to the model. A `peer_average` computation is
+the obvious next step and is deliberately not in this change.
+
+**Rollout.** `scripts/migrate_peer_groups.py` adds the table to an existing
+`capstone.db` rather than rebuilding: a rebuild re-reads every filing and re-uploads
+150 MB to Drive to add fourteen rows. It parses `GROUPS` out of `load_sql.py` with
+`ast` instead of importing it, because importing that module runs the whole build - so
+the study design still has exactly one definition. `qa_pipeline.py` falls back to the
+single-label column if the table is absent, so an older database still runs.
+
+### D-58 - The router returns a list of metrics
+
+The router returned one metric. Its own prompt asked for `"metric": [metrics mentioned
+from the lists] or null` - a list - while `route()` read it as a string, so a model that
+obeyed the schema had its answer coerced to nothing and a model that disobeyed it got
+one metric by luck. Two questions failed on exactly this: "Palantir revenue against its
+inventory" and the revenue-versus-inventory comparison.
+
+**One query per metric, joined above.** `quant()` is now a wrapper over `quant_one()`.
+Each metric has its own unit, its own fact-or-view branch, and its own restatement and
+split handling; merging them into one statement would put all of that at risk to save a
+round trip. The wrapper renumbers the `N#` keys into one key space across the metrics,
+concatenates the rows with a `metric` column, and labels each block in the computed
+summary. Capped at four metrics.
+
+**`metric` survives as the first of them.** `evaluate.py` scores one `expected_metric`
+per row; comparing a list against a string would score every quantitative row wrong. So
+`params["metric"]` stays, and `params["metrics"]` is what the quantitative path loops
+over. Single-metric params with no `metrics` key still work unchanged, which is the
+path `gold_filter()` builds.
+
+**A missing metric is reported, not dropped.** PLTR and META report no inventory in any
+year. Previously those companies simply did not appear in the result, so an answer
+listing three of four companies carried nothing to say the fourth was absent rather than
+zero. `quant_one()` now flags every asked-for ticker that returned no rows: "the filings
+report no inventory for PLTR, META over 2023-2023 - the figure is absent, not zero".
+This is the same principle as the peer-group expansion in D-57: the model is told what
+is not there, instead of being left to fill the gap.

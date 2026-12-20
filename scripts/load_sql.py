@@ -69,12 +69,24 @@ DB_PATH       = os.path.join(DATA_DIR, "capstone.db")
 DB_BUILD = "/content/capstone.db" if IN_COLAB else DB_PATH
 
 # Peer groups - the study design, not something the data can tell us.
+#
+# A company belongs to EVERY group that describes it, not one (D-57). These are
+# conglomerates: Microsoft sells Azure and Office, Amazon sells AWS and parcels,
+# Oracle sells databases and cloud. Forcing one label per company made "the cloud
+# average" mean AMZN + ORCL - no Azure, no GCP - while looking authoritative.
+# First group listed is the primary, kept in companies.peer_group for the one-label
+# callers; the full membership lives in company_peer_groups, one row per pair.
 GROUPS = {
-    "NVDA": "semiconductors", "AMD": "semiconductors", "AVGO": "semiconductors",
-    "MU": "semiconductors",
-    "MSFT": "software_platforms", "GOOGL": "software_platforms",
-    "META": "software_platforms", "PLTR": "software_platforms",
-    "AMZN": "cloud_infrastructure", "ORCL": "cloud_infrastructure",
+    "NVDA":  ["semiconductors"],
+    "AMD":   ["semiconductors"],
+    "AVGO":  ["semiconductors"],
+    "MU":    ["semiconductors"],
+    "MSFT":  ["software_platforms", "cloud_infrastructure"],
+    "GOOGL": ["software_platforms", "cloud_infrastructure"],
+    "AMZN":  ["software_platforms", "cloud_infrastructure"],
+    "ORCL":  ["cloud_infrastructure", "software_platforms"],
+    "META":  ["software_platforms"],
+    "PLTR":  ["software_platforms"],
 }
 
 # The router's FIXED vocabulary (D-10): it may only ask for a metric listed here.
@@ -131,6 +143,15 @@ CREATE TABLE companies (
     first_calendar_year INTEGER NOT NULL,
     last_calendar_year  INTEGER NOT NULL
 );
+
+CREATE TABLE company_peer_groups (
+    ticker        TEXT NOT NULL REFERENCES companies(ticker),
+    peer_group    TEXT NOT NULL,
+    primary_group INTEGER NOT NULL,            -- 0/1: the label in companies.peer_group
+    PRIMARY KEY (ticker, peer_group)
+);
+
+CREATE INDEX ix_peer_group ON company_peer_groups (peer_group);
 
 CREATE TABLE filings (
     accession_number TEXT PRIMARY KEY,
@@ -249,9 +270,15 @@ companies = (index.sort_values("report_date").groupby("ticker")
                   fy_end=("report_date", lambda s: s.iloc[-1][5:]))
              .join(current.groupby("ticker")["cik"].first())
              .reset_index())
-companies["peer_group"] = companies["ticker"].map(GROUPS)
-missing = companies[companies["peer_group"].isna()]["ticker"].tolist()
+missing = sorted(set(companies["ticker"]) - set(GROUPS))
 assert not missing, f"add these tickers to GROUPS: {missing}"
+companies["peer_group"] = companies["ticker"].map(lambda t: GROUPS[t][0])
+
+# One row per membership, so "who is in cloud_infrastructure?" is a WHERE and not
+# a string parse. primary_group marks the row that companies.peer_group repeats.
+peer_groups = pd.DataFrame(
+    [(t, g, int(i == 0)) for t in companies["ticker"] for i, g in enumerate(GROUPS[t])],
+    columns=["ticker", "peer_group", "primary_group"])
 
 metrics = pd.DataFrame(METRICS, columns=["metric", "statement", "source", "description"])
 metrics["unit"] = metrics["metric"].map(units)
@@ -283,7 +310,8 @@ conn.execute("PRAGMA foreign_keys = ON")
 conn.executescript(SCHEMA)
 
 # Parents before children, so foreign keys are enforced on insert.
-for name, df in [("companies", companies), ("metrics", metrics),
+for name, df in [("companies", companies), ("company_peer_groups", peer_groups),
+                 ("metrics", metrics),
                  ("filings", filings), ("financial_facts", facts_out)]:
     df.to_sql(name, conn, if_exists="append", index=False)
 conn.executescript(VIEWS)
@@ -295,10 +323,20 @@ print(f"Built {DB_BUILD} ({os.path.getsize(DB_BUILD) / 1e6:.2f} MB)")
 q = lambda sql, params=(): pd.read_sql_query(sql, conn, params=params)
 
 counts = {t: int(q(f"SELECT COUNT(*) n FROM {t}")["n"][0])
-          for t in ["companies", "filings", "metrics", "financial_facts"]}
+          for t in ["companies", "company_peer_groups", "filings", "metrics",
+                    "financial_facts"]}
 print(f"Row counts: {counts}")
 assert counts["filings"] == len(index), "filings row count differs from the CSV"
 assert counts["financial_facts"] == len(facts), "facts row count differs from the CSV"
+
+one_primary = q("""SELECT ticker, SUM(primary_group) n FROM company_peer_groups
+                   GROUP BY 1 HAVING n != 1""")
+assert one_primary.empty, f"companies without exactly one primary group:\n{one_primary}"
+print("Peer groups: " + "; ".join(
+    f"{r.peer_group} = {r.tickers}" for r in q(
+        """SELECT peer_group, GROUP_CONCAT(ticker, ', ') tickers
+           FROM (SELECT * FROM company_peer_groups ORDER BY ticker)
+           GROUP BY peer_group ORDER BY peer_group""").itertuples()))
 
 fk = q("PRAGMA foreign_key_check")
 assert fk.empty, f"foreign key violations:\n{fk}"

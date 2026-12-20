@@ -76,6 +76,10 @@ COLLECTION = os.environ.get("CAPSTONE_COLLECTION",
 # "local"  - open weights, free, no key. Today's default so the pipeline can be built and
 #            evaluated end to end without an API.
 # "gemini" - swap in when a working key exists; only this constant changes.
+# "anthropic" - the second arm of the model comparison. Anthropic publishes no embedding
+#            API, and D-33 already forces the query encoder to come from the collection's
+#            own metadata, so this swaps the ROUTER and the SYNTHESISER and leaves
+#            retrieval byte-identical to the Gemini arm. That is the point: one variable.
 LLM_BACKEND = os.environ.get("CAPSTONE_LLM_BACKEND", "local")
 LOCAL_LLM   = os.environ.get("CAPSTONE_LLM", "Qwen/Qwen3-4B-Instruct-2507")
 # ~8GB fp16, fits a Colab T4. CAPSTONE_LLM overrides it - a 0.5B model is enough
@@ -92,7 +96,21 @@ GEMINI_API_VERSION = "v1beta"
 # ~300 calls - which 3.8 Flash cannot do in a day and Flash-Lite can do once. See I-24.
 GEMINI_RETRIES = 4     # on 429/503 only; a 400 is a bug, not a wait
 GEMINI_BACKOFF = 8.0   # seconds, doubling: 8, 16, 32, 64 - covers an RPM window
+
+# Haiku, not Sonnet. Flash-Lite's opposite number is the small/fast tier; pairing
+# Flash-Lite against Sonnet would confound the vendor with the model size, and this
+# comparison is meant to vary one thing. CAPSTONE_ANTHROPIC_LLM overrides it for a
+# deliberate tier-up run.
+ANTHROPIC_LLM = os.environ.get("CAPSTONE_ANTHROPIC_LLM", "claude-haiku-5-5")
+ANTHROPIC_RETRIES = 4    # 429 rate limit, 529 overloaded. A 400 is a bug, not a wait.
+ANTHROPIC_BACKOFF = 8.0
 MAX_NEW_TOKENS = 700
+
+# Resolved once, here, because three callers used to re-derive it with a two-way ternary
+# that silently reported GEMINI_LLM for any backend that was not "local" - true while
+# there were two backends, a wrong label the moment there were three.
+MODEL_NAME = {"local": LOCAL_LLM, "gemini": GEMINI_LLM,
+              "anthropic": ANTHROPIC_LLM}.get(LLM_BACKEND, LLM_BACKEND)
 
 # Tunable from the environment so a sweep needs no edit (and so TOP_K is no longer a
 # frozen default argument - see retrieve()).
@@ -292,6 +310,25 @@ VIEW_PARTS = {m: [tok for tok in re.findall(r"[a-z_]+", r["description"])
                   if tok in FACT_METRICS]
               for m, r in METRICS.items() if r["source"] == "view"}
 
+# Peer groups are MEMBERSHIP, not a label: Microsoft sells Azure and Office, so it
+# belongs to both groups (D-57). Loaded so the router prompt can STATE who is in each
+# group rather than leave the model to guess - "the cloud companies" otherwise becomes
+# whatever it believes, and an answer about four companies gets built from two.
+try:
+    PEER_GROUPS = {g: members.split(",") for g, members in conn.execute(
+        """SELECT peer_group, GROUP_CONCAT(ticker, ',')
+           FROM (SELECT ticker, peer_group FROM company_peer_groups ORDER BY ticker)
+           GROUP BY peer_group ORDER BY peer_group""")}
+except sqlite3.OperationalError:
+    # Built before the membership table existed: fall back to the one-label column, so
+    # an older capstone.db still runs. scripts/migrate_peer_groups.py adds the table.
+    PEER_GROUPS = {g: members.split(",") for g, members in conn.execute(
+        """SELECT peer_group, GROUP_CONCAT(ticker, ',')
+           FROM (SELECT ticker, peer_group FROM companies ORDER BY ticker)
+           GROUP BY peer_group ORDER BY peer_group""")}
+    print("company_peer_groups is missing - using the single-label column "
+          "(run scripts/migrate_peer_groups.py)")
+
 print(f"{len(TICKERS)} companies | {len(METRICS)} metrics | "
       + (f"{collection.count():,} chunks | embedder {EMBED_MODEL}"
          if collection is not None else "no vector store"))
@@ -387,6 +424,65 @@ if LLM_BACKEND == "local":
         out = _model.generate(**inputs, max_new_tokens=max_tokens or MAX_NEW_TOKENS,
                               do_sample=False, pad_token_id=_tok.eos_token_id)
         return _tok.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True).strip()
+elif LLM_BACKEND == "anthropic":
+    try:
+        import anthropic
+    except ImportError:
+        raise SystemExit(
+            "\nLLM_BACKEND is 'anthropic' but the SDK is missing:\n"
+            "  pip install anthropic\n"
+            "Or set CAPSTONE_LLM_BACKEND=local, which needs no SDK and no key.")
+
+    _key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    if not _key:
+        raise SystemExit(
+            "\nLLM_BACKEND is 'anthropic' but no API key is set:\n"
+            '  PowerShell:  $env:ANTHROPIC_API_KEY = "your-key"\n'
+            '  permanent :  setx ANTHROPIC_API_KEY "your-key"   (then open a new shell)\n'
+            "Or set CAPSTONE_LLM_BACKEND=local, which needs no key at all.")
+    _client = anthropic.Anthropic(api_key=_key)
+
+    def llm(prompt, system="You are a precise financial analysis assistant.", max_tokens=None):
+        """Same contract as the other two backends, so nothing upstream knows which ran.
+
+        The one real difference from the Gemini branch: `system` is a TOP-LEVEL parameter
+        here, not a message and not a config field. Passing it as a {"role": "system"}
+        message is accepted by the SDK and then ignored by the API, so the router would
+        silently run with no system prompt and merely answer worse - the I-48 failure
+        mode, where every call succeeds and the output is junk.
+        """
+        hit = _cache_get(ANTHROPIC_LLM, system, prompt)
+        if hit is not None:
+            return hit
+        last = None
+        for attempt in range(ANTHROPIC_RETRIES + 1):
+            try:
+                r = _client.messages.create(
+                    model=ANTHROPIC_LLM, system=system,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0, max_tokens=max_tokens or MAX_NEW_TOKENS)
+                # content is a list of blocks; a text reply is one block, but a refusal
+                # or a stop-sequence cut can add others. Join the text ones.
+                text = "".join(b.text for b in r.content
+                               if getattr(b, "type", None) == "text").strip()
+                _cache_put(ANTHROPIC_LLM, system, prompt, text)
+                return text
+            except Exception as e:
+                # 429 = rate limit, 529 = overloaded. Both are "come back later"; a 400
+                # is a malformed request and retrying it burns quota.
+                last = e
+                if not any(c in str(e) for c in ("429", "529", "overloaded",
+                                                 "rate_limit")):
+                    raise
+                if attempt == ANTHROPIC_RETRIES:
+                    break
+                wait = ANTHROPIC_BACKOFF * (2 ** attempt)
+                print(f"  [llm] {type(e).__name__} - retry {attempt + 1}/"
+                      f"{ANTHROPIC_RETRIES} in {wait:.0f}s")
+                time.sleep(wait)
+        raise RuntimeError(
+            f"Anthropic failed after {ANTHROPIC_RETRIES + 1} attempts. Cached answers "
+            f"are kept, so re-running resumes rather than restarting.") from last
 else:
     from google import genai
     from google.genai import types
@@ -470,6 +566,7 @@ that look alike but need different work - the professor's near-identical pairs:
 ROUTES = ["quantitative", "qualitative", "hybrid", "unsupported"]
 COMPUTATIONS = ["value", "change", "percent_change", "average", "trend"]
 SECTIONS = ["risk_factors", "mda", "any"]
+MAX_METRICS = 4          # one question, several figures - but not the whole vocabulary
 YEAR_BASES = ["calendar", "fiscal"]
 
 # D-13 made calendar the comparison axis, and it stays the default - "fiscal 2023" is
@@ -503,6 +600,8 @@ What the system holds:
   it mostly covers, so NVDA fiscal 2024 is calendar 2023. For every other company the
   fiscal year equals the calendar year.
 - narrative sections: risk_factors (Item 1A), mda (Item 7)
+- peer groups, which OVERLAP - a company is in every group that describes it:
+  {peer_groups}
 
 Routes:
 - "quantitative": a number, trend or comparison. Answerable from the metrics above.
@@ -518,7 +617,8 @@ Reply with exactly this JSON:
  "year_basis": one of {year_bases},
  "start_year": year on that basis, or null,
  "end_year": year on that basis, or null,
- "metric": one metric name from the lists or null,
+ "metrics": [every metric the question needs, from the lists above; [] if none],
+ "peer_group": one of {peer_group_names}, or null if the question names no group,
  "computation": one of {computations},
  "section": one of {sections},
  "reasoning": "one short sentence",
@@ -537,6 +637,13 @@ Rules:
 - "unsupported" if the metric or company is not listed, even if it sounds financial.
 - computation "value" for a plain lookup, "change" for an absolute increase or decrease,
   "percent_change" for a percentage, "average" for a mean, "trend" for a series over time.
+- "metrics" is a LIST. A question that compares two quantities needs both of them:
+  "revenue against inventory" is ["revenue", "inventory"], not one or the other. Name at
+  most {max_metrics}, and only what the question actually asks for.
+- Set "peer_group" when the question names a group instead of companies ("the cloud
+  companies", "semiconductor firms"). Leave "tickers" empty in that case - the group's
+  members are listed above and will be filled in. If the question names BOTH a group
+  and specific companies, put the companies in "tickers".
 """
 
 
@@ -547,7 +654,9 @@ def route(question):
         fact_metrics=", ".join(FACT_METRICS), view_metrics=", ".join(VIEW_METRICS),
         y0=WINDOW[0], y1=WINDOW[1], f0=FISCAL_WINDOW[0], f1=FISCAL_WINDOW[1],
         offset=", ".join(OFFSET_TICKERS), routes=ROUTES, computations=COMPUTATIONS,
-        sections=SECTIONS, year_bases=YEAR_BASES)
+        sections=SECTIONS, year_bases=YEAR_BASES, max_metrics=MAX_METRICS,
+        peer_group_names=list(PEER_GROUPS),
+        peer_groups="\n  ".join(f"{g} = {', '.join(m)}" for g, m in PEER_GROUPS.items()))
     trace("route", "prompt built from the DB vocabulary, sent to llm()", prompt)
     out = llm_json(prompt, system=ROUTER_SYSTEM)
     trace("route", "raw reply from llm(), before any parsing", last_raw.get("text", ""))
@@ -556,8 +665,8 @@ def route(question):
     # A schema keeps the parse honest; it says nothing about whether the route is RIGHT,
     # which is exactly what the router-accuracy evaluation has to measure.
     r = {"route": "hybrid", "tickers": [], "start_year": None, "end_year": None,
-         "year_basis": "calendar",
-         "metric": None, "computation": "value", "section": "any",
+         "year_basis": "calendar", "peer_group": None,
+         "metrics": [], "metric": None, "computation": "value", "section": "any",
          "reasoning": "router failed to parse - defaulted to hybrid", "confidence": 0.0,
          "raw": ""}
     if out:
@@ -578,18 +687,40 @@ def route(question):
     _by_ticker = {t.upper(): t for t in TICKERS}
     _by_metric = {m.lower().replace("_", ""): m for m in METRICS}
     asked_tickers = [str(x).strip() for x in (r["tickers"] or []) if str(x).strip()]
-    asked_metric = str(r["metric"] or "").strip()
+    # One question can need several figures - "revenue against inventory", "margin and
+    # R&D intensity" - and a single-metric router answered those with half the evidence
+    # or none (D-58). `metrics` is the list the quantitative path loops over; `metric`
+    # stays as the first of them, because the router-accuracy evaluation scores one
+    # expected_metric per row and comparing a list to a string scores every row wrong.
+    asked = r["metrics"] if isinstance(r["metrics"], list) else [r["metrics"]]
+    if not asked and r.get("metric"):              # a model that answered the old schema
+        asked = r["metric"] if isinstance(r["metric"], list) else [r["metric"]]
+    asked_metrics = [str(x).strip() for x in asked if str(x or "").strip()]
     r["tickers"] = [_by_ticker[x.upper()] for x in asked_tickers if x.upper() in _by_ticker]
-    r["metric"] = _by_metric.get(asked_metric.lower().replace(" ", "")
-                                 .replace("-", "").replace("_", ""))
+    _norm = lambda m: m.lower().replace(" ", "").replace("-", "").replace("_", "")
+    r["metrics"] = list(dict.fromkeys(
+        _by_metric[_norm(m)] for m in asked_metrics if _norm(m) in _by_metric
+    ))[:MAX_METRICS]
+    r["metric"] = r["metrics"][0] if r["metrics"] else None
     _lost = [x for x in asked_tickers if x.upper() not in _by_ticker]
-    if _lost or (asked_metric and r["metric"] is None):
+    _lost_metrics = [m for m in asked_metrics if _norm(m) not in _by_metric]
+    if _lost or _lost_metrics:
         # A dropped value changes what gets queried, so say so rather than drop it quietly.
         trace("route", "values the model named that the closed sets do not hold",
               {"tickers dropped": _lost or "none",
-               "metric dropped": asked_metric if r["metric"] is None else "none",
+               "metrics dropped": _lost_metrics or "none",
                "consequence": ("all companies will be queried" if not r["tickers"]
                                and _lost else "")})
+
+    # A named peer group is a list of companies the question did not spell out. Expanding
+    # it here means SQL and retrieval both see real tickers, and the answer says which
+    # four companies "the cloud average" averaged - the alternative is a confident figure
+    # over whichever members the model happened to remember.
+    r["peer_group"] = r["peer_group"] if r["peer_group"] in PEER_GROUPS else None
+    if r["peer_group"] and not r["tickers"]:
+        r["tickers"] = list(PEER_GROUPS[r["peer_group"]])
+        trace("route", f"peer group \"{r['peer_group']}\" expanded to its members",
+              r["tickers"])
     # A fiscal year is a label each company sets for itself, so "fiscal 2023" denotes a
     # different period for AMD than for NVIDIA. Comparing them is meaningless, and the
     # answer would look perfectly ordinary while doing it. One named company, or calendar.
@@ -617,14 +748,15 @@ def route(question):
     r["route_raw"] = r["route"]
     if ROUTE_GUARD and r["route"] == "unsupported":
         named = (out or {}).get("tickers") or []
-        asked_metric = (out or {}).get("metric")
+        asked_metrics = [str(m) for m in ((out or {}).get("metrics")
+                                          or [(out or {}).get("metric")]) if m]
         years = [y for y in (r["start_year"], r["end_year"]) if y is not None]
         bounds = FISCAL_WINDOW if r["year_basis"] == "fiscal" else WINDOW
         grounds_hold = (
             not r["tickers"]                                  # no valid company named
             or [t for t in named if t not in TICKERS]         # it named one we do not hold
-            or not r["metric"]                                # no real metric
-            or (asked_metric and asked_metric not in METRICS)  # it asked for an unreal one
+            or not r["metrics"]                               # no real metric
+            or any(m not in METRICS for m in asked_metrics)    # it asked for an unreal one
             or any(not bounds[0] <= y <= bounds[1] for y in years))
         if not grounds_hold:
             r["route"] = "qualitative" if r["section"] in ("risk_factors", "mda") else "quantitative"
@@ -650,11 +782,10 @@ reach the database, so it cannot invent a column, a filter or an arithmetic step
 last_query = {}          # the SQL actually executed, kept for the trace
 
 
-def quant(params):
-    metric = params["metric"]
-    if not metric:
-        return pd.DataFrame(), [], "no metric identified"
-
+def quant_one(params, metric):
+    """One metric, end to end. Each metric has its own unit, its own fact-or-view branch
+    and its own restatement and split handling, so they are fetched one at a time and
+    joined by quant() rather than merged into a single query."""
     tickers = params["tickers"] or TICKERS
     y0 = params["start_year"] or WINDOW[0]
     y1 = params["end_year"] or params["start_year"] or WINDOW[1]
@@ -742,6 +873,14 @@ def quant(params):
             out.append(f"{tk}: " + ", ".join(
                 f"{int(getattr(r, ycol))}={fmt(r.value)}" for r in g.itertuples()))
     flags = []
+    # A company the question asked about and the database has no row for. Dropping it
+    # silently leaves the answer listing three companies where four were asked for, and
+    # nothing marks the fourth as missing rather than as zero - PLTR and META report no
+    # inventory at all, which is half the answer to "revenue against inventory" (D-58).
+    absent = [t for t in tickers if t not in set(rows["ticker"])]
+    if absent:
+        flags.append(f"the filings report no {metric} for {', '.join(absent)} over "
+                     f"{y0}-{y1} - the figure is absent, not zero")
     if "restated" in rows and rows["restated"].any():
         flags.append("some values were restated after their original filing")
     if "derived" in rows and rows["derived"].any():
@@ -890,6 +1029,44 @@ def quant(params):
           facts[:6])
     trace("quant", 'computation "' + params["computation"] + '" applied in pandas', summary)
     return rows, facts, summary
+
+
+def quant(params):
+    """Every metric the router asked for, under one set of citation keys.
+
+    A metric with no rows is reported as a missing metric, not dropped: "PLTR has no
+    inventory" is the answer to half of "compare revenue against inventory", and leaving
+    it out is what let the model fill the gap itself (D-58).
+    """
+    metrics = params.get("metrics") or [params.get("metric")]
+    metrics = [m for m in metrics if m]
+    if not metrics:
+        return pd.DataFrame(), [], "no metric identified"
+    if len(metrics) == 1:
+        return quant_one(params, metrics[0])
+
+    trace("quant", f"{len(metrics)} metrics asked for - one query each", metrics)
+    frames, facts, parts, queries = [], [], [], []
+    for m in metrics:
+        rows, got, summary = quant_one(params, m)
+        queries.append(dict(metric=m, sql=last_query.get("sql"),
+                            args=last_query.get("args")))
+        if not rows.empty:
+            rows = rows.copy()
+            rows.insert(0, "metric", m)
+            frames.append(rows)
+        for f in got:                       # one key space across all the metrics
+            f["key"] = f"N{len(facts) + 1}"
+            facts.append(f)
+        parts.append(f"{m}:\n" + textwrap.indent(summary, "  ") if got
+                     else f"{m}: {summary}")
+
+    last_query.clear()
+    last_query["queries"] = queries
+    summary = "\n".join(parts)
+    trace("quant", f"combined: {len(facts)} figures over {len(metrics)} metrics", summary)
+    return (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(),
+            facts, summary)
 
 """## 6. Qualitative path - retrieval with a diversity cap
 
@@ -1129,7 +1306,7 @@ def answer(question, verbose=True, trace_file=None):
                  "retrieve": round(t_qual, 2), "synthesise": round(t_synth, 2),
                  "total": round(time.time() - t0, 2),
                  **{f"retrieve.{k2}": v for k2, v in retrieve_stages.items()}},
-        config=dict(llm=LOCAL_LLM if LLM_BACKEND == "local" else GEMINI_LLM,
+        config=dict(llm=MODEL_NAME,
                     embedder=EMBED_MODEL, collection=COLLECTION, top_k=TOP_K,
                     retrieve_k=RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K,
                     max_per_filing=MAX_PER_FILING,
