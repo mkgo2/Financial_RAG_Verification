@@ -74,7 +74,17 @@ def arm_label(df):
     llm = str(df["llm"].dropna().iloc[0]) if "llm" in df and df["llm"].notna().any() else "?"
     rer = str(df["reranker"].dropna().iloc[0]) if "reranker" in df and df["reranker"].notna().any() else "?"
     emb = "bge" if "bge" in emb.lower() else ("gemini" if "gemini" in emb.lower() else emb)
-    llm = "qwen" if "qwen" in llm.lower() else ("gemini" if "gemini" in llm.lower() else llm)
+    # One entry per vendor rather than a chain of ternaries, because the chain's fallback
+    # was to keep the full model id - and a long id is what silently cost the Claude arm
+    # its reranker flag: "gemini_emb+claude-haiku-5-5_llm+rroff" is 37 characters, Excel
+    # cuts a sheet name at 31, and "+rroff" fell off the end of the very label that exists
+    # to stop a sheet being mislabelled. An unlisted model is capped so the suffix always
+    # survives: 11 characters of prefix + 10 + "_llm+rroff" is exactly 31.
+    SHORT = {"qwen": "qwen", "gemini": "gemini", "claude": "claude",
+             "haiku": "claude", "sonnet": "claude", "opus": "claude"}
+    low = llm.lower()
+    llm = next((short for key, short in SHORT.items() if key in low),
+               llm.split("/")[-1][:10])
     return f"{emb}_emb+{llm}_llm+rr{'on' if rer not in ('none', '?') else 'off'}"
 
 
