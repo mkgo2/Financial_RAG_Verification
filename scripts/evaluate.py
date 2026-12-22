@@ -4,18 +4,23 @@
 SEC EDGAR hybrid QA - Capstone
 Step 20: score a backend against the labelled question set.
 
-Reads  : eval/evaluation_set.xlsx   (150 questions and their labels)
+Reads  : eval/evaluation_set.xlsx   (125 questions and their labels)
          scripts/qa_pipeline.py     (imported, not re-implemented)
 Writes : reports/eval_<run>.csv     one row per question, every prediction kept
          reports/eval_<run>.json    the summary, so two runs can be diffed
 
-Two things are scored, and they need different amounts of labelling:
+Two things are scored here, and they need different amounts of labelling. The ANSWERS
+are not among them: they are stored for hand marking, and the LLM judge that is measured
+against those marks lives in scripts/judge_answers.py, which reads a frozen answer set so
+it can never see a human mark (D-56). A judge once lived in this file; it graded against
+a `gold_answer` column that was never filled for the quant sheet, nothing invoked it, and
+two definitions of "correct" in one repo is one too many.
 
   ROUTER      route, and the parameters it extracted. Needs only the labels already in
               the workbook, and no vector store at all - so it runs anywhere, including
               on a machine with no GPU and no Chroma directory.
   RETRIEVAL   did the passages come from the right FILING. Needs `expected_filings`,
-              which is filled for all 150. Chunk-level scoring waits on `gold_quote`.
+              which is filled for all 125. Chunk-level scoring waits on `gold_quote`.
 
 Run:
   CAPSTONE_LLM_BACKEND=gemini CAPSTONE_NO_STORE=1 python scripts/evaluate.py --router-only
@@ -186,69 +191,6 @@ def chunk_gold():
     return gold
 
 
-JUDGE_PROMPT = """Judge whether the ANSWER is correct, using the REFERENCE as the truth.
-
-QUESTION: {question}
-
-REFERENCE (correct):
-{gold}
-
-ANSWER (to judge):
-{got}
-
-Rules:
-- Judge the substance, not the wording. Different phrasing of the same facts is correct.
-- A figure that differs from the reference is incorrect, however small the difference.
-- Omitting something the reference states is partial, not incorrect.
-- Adding a claim the reference does not support is incorrect.
-- If the reference says the question cannot be answered, then declining is correct and
-  attempting an answer is incorrect.
-
-Reply with exactly this JSON and nothing else:
-{{"verdict": one of ["correct", "partial", "incorrect"],
-  "why": "one short sentence"}}"""
-
-JUDGE_SYSTEM = ("You grade answers against a reference. You never answer the question "
-                "yourself. You reply with one JSON object and nothing else.")
-
-
-def judge_answers(df, limit=None):
-    """Score the generated answers against gold_answer with an LLM.
-
-    Run as its own pass over a saved run, so the judge can be a DIFFERENT model from the
-    one under test - set CAPSTONE_LLM_BACKEND for this invocation. A model grading its
-    own output is not evidence, and the run file records which model judged.
-    """
-    gold = {r["question_id"]: r["gold_answer"]
-            for _, r in load_questions().iterrows()
-            if isinstance(r.get("gold_answer"), str) and r["gold_answer"].strip()}
-    todo = df[df["answer"].notna() & df["question_id"].isin(gold)]
-    if limit:
-        todo = todo.head(limit)
-    print(f"judging {len(todo)} answer(s) with {qa.LLM_BACKEND} "
-          f"({qa.LOCAL_LLM if qa.LLM_BACKEND == 'local' else qa.GEMINI_LLM})")
-    if not len(todo):
-        print("  nothing to judge: needs both a gold_answer and a generated answer")
-        return df
-
-    verdicts, whys = {}, {}
-    for n, (_, r) in enumerate(todo.iterrows(), 1):
-        out = qa.llm_json(JUDGE_PROMPT.format(question=r["question"],
-                                              gold=gold[r["question_id"]],
-                                              got=r["answer"]),
-                          system=JUDGE_SYSTEM) or {}
-        v = str(out.get("verdict", "")).lower()
-        verdicts[r["question_id"]] = v if v in ("correct", "partial", "incorrect") else "unparsed"
-        whys[r["question_id"]] = str(out.get("why", ""))[:200]
-        if n % 10 == 0 or n == len(todo):
-            print(f"  {n}/{len(todo)}")
-
-    df["answer_verdict"] = df["question_id"].map(verdicts)
-    df["answer_why"] = df["question_id"].map(whys)
-    df["judged_by"] = qa.LOCAL_LLM if qa.LLM_BACKEND == "local" else qa.GEMINI_LLM
-    return df
-
-
 def score_retrieval(row, hits, candidates=None, ks=(1, 3, 6)):
     """Filing-level: did any passage come from a filing that can answer the question.
 
@@ -305,7 +247,7 @@ def run(limit=None, groups=None, router_only=False, label=None, answers=False,
     chunk_gold_by_qid = {} if router_only else chunk_gold()
     questions = load_questions(limit, groups, ids=ids, labelled=labelled)
     backend = qa.LLM_BACKEND
-    model = qa.LOCAL_LLM if backend == "local" else qa.GEMINI_LLM
+    model = qa.MODEL_NAME
     embedder = qa.EMBED_MODEL or "none"
     if retrieval_only:
         # No LLM is touched, so no router variance and no token spend. The run is named
@@ -341,9 +283,9 @@ def run(limit=None, groups=None, router_only=False, label=None, answers=False,
 
         if answers:
             # The whole pipeline, synthesis included. Much slower - this is the run that
-            # takes an hour - so it is opt-in, and the answer is stored for a later
-            # --judge pass rather than graded here, where the model under test would be
-            # grading itself.
+            # takes an hour - so it is opt-in. The answer is STORED and never graded here:
+            # the marks are made by hand, and what an LLM judge adds is measured against
+            # those marks by scripts/judge_answers.py over a frozen answer set (D-56).
             t = time.time()
             tr = qa.answer(row["question"], verbose=False)
             rec["answer"] = tr["answer"]
@@ -539,11 +481,8 @@ if __name__ == "__main__":
     ap.add_argument("--groups", nargs="*", help="quant | qualitative | hybrid")
     ap.add_argument("--label", help="name for the output files")
     ap.add_argument("--answers", action="store_true",
-                    help="also generate an answer per question (slow); store it for --judge")
-    ap.add_argument("--judge", metavar="CSV",
-                    help="grade the answers in a saved run against gold_answer, using the "
-                         "CURRENT backend - set CAPSTONE_LLM_BACKEND to a model other "
-                         "than the one that produced them")
+                    help="also generate an answer per question (slow); the answer is "
+                         "stored, never graded here - see scripts/judge_answers.py")
     ap.add_argument("--ids", nargs="*", help="only these question_ids")
     ap.add_argument("--labelled", action="store_true",
                     help="only the questions that have gold chunks")
@@ -553,18 +492,6 @@ if __name__ == "__main__":
                          "This is the controlled embedder comparison - no LLM is called, "
                          "so nothing varies between runs except the collection")
     args = ap.parse_args()
-
-    if args.judge:
-        path = args.judge if os.path.isabs(args.judge) else os.path.join(ROOT, args.judge)
-        df = judge_answers(pd.read_csv(path), args.limit)
-        df.to_csv(path, index=False)
-        if "answer_verdict" in df:
-            v = df["answer_verdict"].value_counts()
-            n = int(v.sum())
-            print("answer verdicts: " + ", ".join(f"{k} {c} ({c / n:.0%})"
-                                                  for k, c in v.items()))
-        print(f"-> {path}")
-        raise SystemExit(0)
 
     df, run_id, config = run(args.limit, args.groups, args.router_only, args.label,
                              args.answers, ids=args.ids, labelled=args.labelled,
