@@ -17,8 +17,22 @@ import io
 import os
 import sqlite3
 
-HERE     = os.path.dirname(os.path.abspath(__file__))
-DB_PATH  = os.path.join(HERE, "..", "data", "capstone.db")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ROOT the way every other script resolves it, because the database this has to migrate
+# is the one the pipeline READS, and on Colab that is Drive rather than the clone. The
+# first version hardcoded the clone's data/ and so could not reach Drive's copy at all -
+# which is exactly where the un-migrated database was.
+#
+# Deliberately no drive.mount() here: `!python script.py` is a subprocess with no IPython
+# kernel, and mount() needs one. Mount from a notebook cell; this then uses it.
+try:
+    import google.colab  # noqa: F401
+    ROOT = os.environ.get("CAPSTONE_ROOT") or "/content/drive/MyDrive/capstone"
+except ImportError:
+    ROOT = os.environ.get("CAPSTONE_ROOT") or os.path.dirname(HERE)
+
+DB_PATH  = os.environ.get("CAPSTONE_DB") or os.path.join(ROOT, "data", "capstone.db")
 LOAD_SQL = os.path.join(HERE, "load_sql.py")
 
 DDL = """
@@ -44,6 +58,12 @@ def read_groups(path):
 
 
 groups = read_groups(LOAD_SQL)
+if not os.path.exists(DB_PATH):
+    raise SystemExit(
+        f"no database at {DB_PATH}\n"
+        "On Colab, mount Drive from a notebook cell first, or set CAPSTONE_ROOT.\n"
+        "To migrate a database somewhere else, set CAPSTONE_DB to its full path.")
+print(f"migrating {DB_PATH}")
 conn = sqlite3.connect(os.path.abspath(DB_PATH))
 conn.execute("PRAGMA foreign_keys = ON")
 
