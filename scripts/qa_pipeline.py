@@ -104,7 +104,12 @@ GEMINI_BACKOFF = 8.0   # seconds, doubling: 8, 16, 32, 64 - covers an RPM window
 ANTHROPIC_LLM = os.environ.get("CAPSTONE_ANTHROPIC_LLM", "claude-haiku-5-5")
 ANTHROPIC_RETRIES = 4    # 429 rate limit, 529 overloaded. A 400 is a bug, not a wait.
 ANTHROPIC_BACKOFF = 8.0
-MAX_NEW_TOKENS = 700
+# Per arm, because 700 tokens is not the same amount of PROSE on every model: Haiku 5.5
+# uses the 4.7-era tokenizer, which Anthropic documents as ~30% more tokens for the same
+# text than earlier Claude models. Against Gemini the ratio is unpublished, so the
+# direction is known and the size is not (I-53). Settable rather than edited, so the
+# number that ran is recorded in the trace config instead of living in a diff.
+MAX_NEW_TOKENS = int(os.environ.get("CAPSTONE_MAX_NEW_TOKENS", "700"))
 
 # Resolved once, here, because three callers used to re-derive it with a two-way ternary
 # that silently reported GEMINI_LLM for any backend that was not "local" - true while
@@ -460,11 +465,30 @@ elif LLM_BACKEND == "anthropic":
                 r = _client.messages.create(
                     model=ANTHROPIC_LLM, system=system,
                     messages=[{"role": "user", "content": prompt}],
-                    temperature=0, max_tokens=max_tokens or MAX_NEW_TOKENS)
+                    # No temperature, top_p or top_k: Haiku 5.5 rejects all three, and
+                    # the SDK raises TypeError before the request is even sent (I-53).
+                    # The other two arms run greedy at temperature 0, so THIS ARM IS NOT
+                    # PINNED THE SAME WAY - its determinism rests on the cache alone.
+                    #
+                    # Thinking off, not adaptive. Adaptive is the default on this model,
+                    # it counts toward max_tokens - 700 here, so a reply could stop
+                    # before any text - and neither Flash-Lite nor Qwen3-4B reasons
+                    # before answering. Leaving it on would vary the vendor and the
+                    # reasoning mode at once, which is the one thing this arm exists
+                    # not to do.
+                    thinking={"type": "disabled"},
+                    max_tokens=max_tokens or MAX_NEW_TOKENS)
                 # content is a list of blocks; a text reply is one block, but a refusal
                 # or a stop-sequence cut can add others. Join the text ones.
                 text = "".join(b.text for b in r.content
                                if getattr(b, "type", None) == "text").strip()
+                # A refusal is a real outcome on this model and carries no text. Returning
+                # "" would reach the evaluation as an empty answer and be marked as a wrong
+                # one; the run has to be able to say WHY it is empty. Not cached, because a
+                # refusal is not the stable fact that the cache exists to hold.
+                if getattr(r, "stop_reason", None) == "refusal":
+                    print(f"  [llm] refusal from {ANTHROPIC_LLM} - returning a marker")
+                    return text or "[model declined to answer this request]"
                 _cache_put(ANTHROPIC_LLM, system, prompt, text)
                 return text
             except Exception as e:
@@ -1310,6 +1334,7 @@ def answer(question, verbose=True, trace_file=None):
                     embedder=EMBED_MODEL, collection=COLLECTION, top_k=TOP_K,
                     retrieve_k=RERANK_CANDIDATES if USE_RERANKER else RETRIEVE_K,
                     max_per_filing=MAX_PER_FILING,
+                    max_new_tokens=MAX_NEW_TOKENS,
                     reranker=RERANK_MODEL if USE_RERANKER else "none",
                     rerank_candidates=RERANK_CANDIDATES if USE_RERANKER else None,
                     query_backend=QUERY_BACKEND, llm_cache=bool(USE_CACHE)))

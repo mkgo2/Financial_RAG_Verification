@@ -3293,3 +3293,47 @@ zero. `quant_one()` now flags every asked-for ticker that returned no rows: "the
 report no inventory for PLTR, META over 2023-2023 - the figure is absent, not zero".
 This is the same principle as the peer-group expansion in D-57: the model is told what
 is not there, instead of being left to fill the gap.
+
+### I-53 - The Claude arm cannot be pinned to temperature 0
+
+The first Claude run died ten seconds in:
+
+    TypeError: Messages.create() got an unexpected keyword argument 'temperature'
+
+Not a version problem. Claude Haiku 5.5 does not accept `temperature`, `top_p` or
+`top_k` at all - the migration guide says to omit all three and prompt instead - and the
+SDK rejects the argument before any request leaves the machine. Removing it unblocks the
+run, and that is where the interesting part starts.
+
+**`temperature=0` was load-bearing, and the arm now runs without it.** D-36 rests on
+greedy decoding: the router emits JSON that has to parse, the evaluation has to be
+reproducible, and the reply cache is only legitimate because the same prompt would have
+produced the same reply anyway. The local Qwen arm is greedy (`do_sample=False`) and the
+Gemini arm sets `temperature=0`. The Claude arm can set neither. Its determinism now
+rests on the cache alone - the first reply for a prompt is whatever the model said that
+once, and every later read of that key returns it. That is reproducibility of a RUN, not
+of the MODEL, and the distinction belongs in the write-up rather than in a footnote: a
+re-run from an empty cache may not reproduce these answers.
+
+**Thinking is disabled rather than left adaptive.** Haiku 5.5 reasons by default. Three
+reasons not to let it: thinking counts toward `max_tokens`, which is 700 here, so a reply
+could stop before emitting any text; neither Flash-Lite nor Qwen3-4B reasons before
+answering, so leaving it on would vary the vendor and the reasoning mode together; and the
+whole arm exists to vary one thing. Worth revisiting as its own arm later - "does thinking
+help on filings?" is a real question - but not inside this comparison.
+
+**A refusal is now a marker, not an empty string.** This model can decline with
+`stop_reason: "refusal"` and no text, and has no server-side fallback. An empty answer
+reaching the evaluation would be hand-marked 0 with nothing to say why, so the refusal
+returns `[model declined to answer this request]` and is deliberately not cached.
+
+**Still open: the output budget may not be comparable, by an unknown amount.** Haiku 5.5
+uses the 4.7-era tokenizer, which Anthropic documents as producing about 30 percent more
+tokens for the same text. That figure is against EARLIER CLAUDE MODELS, not against Gemini
+- the two vendors' tokenizers have no published ratio, so the direction of the problem is
+known and its size is not. `MAX_NEW_TOKENS` is 700 for every arm, and 700 tokens is a
+different amount of prose on each. Answer length is not what the rubric scores, but a
+truncated answer is marked `0.5` or `0` on completeness, so a budget difference could
+surface as a quality difference. Measure it before adjusting anything: count the same
+answer's tokens under both tokenizers rather than assuming 30 percent carries across
+vendors.
