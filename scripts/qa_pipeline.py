@@ -918,8 +918,8 @@ def quant_one(params, metric):
             used = list(dict.fromkeys(g.sort_values("calendar_year")["concept_used"].dropna()))
             if len(used) > 1:
                 flags.append(f"{tk} changed XBRL concept inside this span "
-                             f"({' -> '.join(used)}), so the two ends are not strictly "
-                             f"like for like")
+                             f"({' -> '.join(used)}), so figures either side of the switch "
+                             f"are not strictly like for like")
     notes = [n for n in rows.get("note", pd.Series(dtype=str)).dropna().unique() if n]
 
     # Every figure gets a citation key and a traceable source, so a numeric claim in the
