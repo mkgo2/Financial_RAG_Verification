@@ -620,9 +620,7 @@ What the system holds:
 - stored metrics: {fact_metrics}
 - computed metrics: {view_metrics}
 - calendar years {y0}-{y1} (PLTR only from 2020)
-- fiscal years {f0}-{f1}. {offset} label a fiscal year ONE AHEAD of the calendar year
-  it mostly covers, so NVDA fiscal 2024 is calendar 2023. For every other company the
-  fiscal year equals the calendar year.
+- fiscal years {f0}-{f1}. {offset} 
 - narrative sections: risk_factors (Item 1A), mda (Item 7)
 - peer groups, which OVERLAP - a company is in every group that describes it:
   {peer_groups}
