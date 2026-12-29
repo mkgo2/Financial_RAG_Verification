@@ -912,7 +912,8 @@ def quant_one(params, metric):
     # nine companies with 2017 and 2018 revenue switched concept at ASC 606, Micron - the
     # fastest grower - among them, which is the trap B6 sets and X10 tests. `concept_used`
     # is already on every fetched row, so this needs no query.
-    if "concept_used" in rows and comp in ("change", "percent_change", "trend"):
+    if "concept_used" in rows :
+    #if "concept_used" in rows and comp in ("change", "percent_change", "trend"):
         for tk, g in rows.groupby("ticker"):
             used = list(dict.fromkeys(g.sort_values("calendar_year")["concept_used"].dropna()))
             if len(used) > 1:
